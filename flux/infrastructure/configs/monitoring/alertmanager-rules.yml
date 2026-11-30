@@ -87,3 +87,68 @@ spec:
           annotations:
             summary: "CoreDNS renvoie plus de 5 % de SERVFAIL"
             description: "Le taux de SERVFAIL dépasse 5 % depuis 5 minutes : vérifier les upstreams (192.168.1.105/192.168.1.220) et les logs CoreDNS."
+
+    - name: smb-111.storage
+      rules:
+        # Longhorn calcule l'espace disponible pour le scheduling ainsi :
+        # capacity - usage (usage = réservé + déjà schedulé). Le seuil de
+        # scheduling par défaut est 25 % ; on alerte avant.
+        - alert: LonghornNodeStorageLow
+          expr: |
+            100 * (longhorn_node_storage_capacity_bytes - longhorn_node_storage_usage_bytes)
+            / longhorn_node_storage_capacity_bytes
+            < 30
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Espace Longhorn faible sur {{ $labels.node }}"
+            description: "Le nœud {{ $labels.node }} n'a plus que {{ $value | printf \"%.0f\" }} % d'espace disponible pour le scheduling Longhorn (seuil : 30 %). Vérifier les réplicas et envisager d'augmenter le disque."
+
+        - alert: LonghornNodeStorageCritical
+          expr: |
+            100 * (longhorn_node_storage_capacity_bytes - longhorn_node_storage_usage_bytes)
+            / longhorn_node_storage_capacity_bytes
+            < 15
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Espace Longhorn critique sur {{ $labels.node }}"
+            description: "Le nœud {{ $labels.node }} n'a plus que {{ $value | printf \"%.0f\" }} % d'espace disponible pour le scheduling Longhorn (seuil : 15 %). Les nouvelles réplicas risquent de ne plus être schedulées."
+
+        # Le disque ne peut plus recevoir de nouvelles réplicas (seuil de 25 %,
+        # sur-provisionnement, etc.). La raison est dans condition_reason.
+        - alert: LonghornDiskUnschedulable
+          expr: longhorn_disk_status{condition="schedulable"} == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Disque Longhorn non schedulable : {{ $labels.node }}/{{ $labels.disk }}"
+            description: "Le disque {{ $labels.disk }} du nœud {{ $labels.node }} n'accepte plus de nouvelles réplicas (raison : {{ $labels.condition_reason }}). Vérifier l'espace disponible et le sur-provisionnement."
+
+        # Métriques kubelet : disponibles uniquement pour les volumes montés.
+        - alert: PersistentVolumeClaimSpaceHigh
+          expr: |
+            100 * kubelet_volume_stats_used_bytes
+            / kubelet_volume_stats_capacity_bytes
+            > 85
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "PVC presque plein : {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }}"
+            description: "Le PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} est utilisé à {{ $value | printf \"%.0f\" }} % (seuil : 85 %)."
+
+        # Tout PVC encore sur local-path est un volume non répliqué et non
+        # sauvegardé : le VAP empêche les nouveaux, cette alerte couvre les PVC
+        # existants ou créés avant le garde-fou.
+        - alert: PersistentVolumeClaimNotBackedUp
+          expr: kube_persistentvolumeclaim_info{storageclass="local-path"} > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "PVC non sauvegardé (local-path) : {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }}"
+            description: "Le PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} utilise local-path : volume local au nœud, ni répliqué ni sauvegardé par Longhorn. Prévoir une migration vers longhorn, sans déplacement à chaud."
