@@ -33,6 +33,53 @@ Le namespace `kube-system` est déclaré dans
 `kustomize.toolkit.fluxcd.io/prune: disabled` pour éviter toute suppression
 accidentelle par Flux.
 
+## DNS du cluster
+
+CoreDNS est déployé par k3s : le ConfigMap `kube-system/coredns` est géré par
+k3s (`# File managed by k3s. DO NOT EDIT.`). Il ne doit jamais être remplacé
+depuis Git/Flux, sinon un redémarrage ou une montée de version k3s écrase la
+configuration. Les personnalisations passent uniquement par
+`kube-system/coredns-custom` :
+
+- clés `*.override` importées dans le bloc serveur `.:53` ;
+- clés `*.server` ajoutées comme blocs serveur supplémentaires.
+
+### Upstreams
+
+Les nœuds utilisent systemd-resolved. `resolv-conf:
+/run/systemd/resolve/resolv.conf` est fixé dans la configuration k3s (serveur
+et agent) pour que kubelet et CoreDNS n'héritent jamais du stub
+`127.0.0.53`. Les résolveurs réels sont `192.168.1.105` et `192.168.1.220`.
+
+### Dépendance MinIO
+
+`minio-backend.azby.fr` est utilisé par le backend Terraform et les backups
+Longhorn. `192.168.1.105` publie l'enregistrement, mais `192.168.1.220`
+renvoie `NXDOMAIN` ; une entrée `hosts` est donc conservée dans
+`coredns-custom` pour éviter un échec intermittent selon l'upstream choisi.
+Si MinIO change d'IP, mettre à jour cette entrée **et** le DNS interne, puis
+retirer l'entrée dès que tous les résolveurs publient le nom.
+
+Une panne DNS se propage en cascade : `ImagePullBackOff` sur Longhorn, volumes
+`degraded`, puis blocage de `infra-configs`/`apps`. L'alerte
+`CoreDNSServfailRateHigh` couvre ce cas.
+
+Vérification :
+
+```bash
+kubectl -n kube-system get cm coredns -o jsonpath='{.data.Corefile}'
+kubectl -n kube-system get cm coredns-custom -o yaml
+kubectl -n default run dnstest --rm -it --restart=Never --image=nicolaka/netshoot -- \
+  sh -c 'nslookup charts.longhorn.io; nslookup minio-backend.azby.fr'
+```
+
+Lors d'une migration depuis un ConfigMap `coredns` géré par Flux, appliquer
+d'abord le commit intermédiaire (Corefile k3s + annotation
+`kustomize.toolkit.fluxcd.io/prune: disabled`), vérifier l'annotation sur
+l'objet live, puis seulement retirer le fichier du dépôt. Un merge squash des
+deux commits contourne cette protection et fait supprimer le ConfigMap par
+Flux.
+
 ## Matrice des flux
 
 ### Entrée externe et Ingress
