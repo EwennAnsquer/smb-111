@@ -132,3 +132,24 @@ kubectl -n longhorn-system get volumes.longhorn.io
 kubectl -n longhorn-system get backups.longhorn.io
 kubectl -n kube-system exec deploy/coredns -- nslookup charts.longhorn.io 2>/dev/null || true
 ```
+
+## État final (30/11/2026)
+
+- `kubectl get ks -A` : les 4 Kustomizations `True` sur `main@sha1:bcb7a1a`.
+- `kubectl get hr -A` : tous les `HelmRelease` `True`.
+- Longhorn : 7/7 volumes `healthy`, 14 répliques, manager et
+  instance-managers en `v1.13.0`.
+- Les **engines** de volume tournent encore en `v1.12.1` (image par défaut
+  `v1.13.0`) : la bascule se fait automatiquement au prochain détachement du
+  volume. Aucune action manuelle nécessaire.
+- `victoria-metrics-k8s-stack` repiné en `0.95.0` : l'upgrade `0.99.0` reste
+  à investiguer (rolling-update Grafana / PVC RWO).
+
+## Suites à traiter
+
+1. Investiguer le blocage Grafana en `0.99.0` (stratégie de déploiement
+   `Recreate` ou passage du PVC en RWX).
+2. Décider du maintien de `node-down-pod-deletion-policy: do-nothing` : il
+   impose une reprise manuelle à chaque perte de nœud.
+3. Surveiller la consommation disque des workers après le rebuild de 10 Gi
+   (worker-1 est passé sous la réserve de 25 %).
