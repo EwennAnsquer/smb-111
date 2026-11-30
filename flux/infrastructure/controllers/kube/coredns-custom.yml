@@ -1,0 +1,17 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  # Exception locale : 192.168.1.220 renvoie NXDOMAIN pour ce nom, seul
+  # 192.168.1.105 le résout. On fixe l'enregistrement pour éviter un échec
+  # intermittent selon l'upstream choisi par CoreDNS.
+  # À retirer dès que tous les résolveurs internes publient le nom.
+  minio.server: |
+    minio-backend.azby.fr:53 {
+        hosts {
+            192.168.1.220 minio-backend.azby.fr
+        }
+    }

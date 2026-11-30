@@ -1,4 +1,9 @@
 ---
+- name: Vérifier si K3s Agent est déjà installé
+  ansible.builtin.stat:
+    path: /etc/systemd/system/k3s-agent.service
+  register: k3s_agent_already_installed
+
 - name: Créer le dossier de configuration K3s
   ansible.builtin.file:
     path: /etc/rancher/k3s
@@ -12,6 +17,13 @@
     owner: root
     group: root
     mode: '0644'
+  register: k3s_agent_config
+
+- name: Redémarrer K3s Agent pour appliquer la configuration (nœuds déjà installés)
+  ansible.builtin.systemd:
+    name: k3s-agent
+    state: restarted
+  when: k3s_agent_already_installed.stat.exists and k3s_agent_config.changed
 
 - name: Installer K3s Worker et joindre le cluster  # noqa: command-instead-of-module
   ansible.builtin.shell: |

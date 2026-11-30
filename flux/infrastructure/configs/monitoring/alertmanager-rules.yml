@@ -71,3 +71,19 @@ spec:
           annotations:
             summary: "Pas de backup réussi depuis >26 h : {{ $labels.pvc_namespace }}/{{ $labels.pvc }}"
             description: "Le backup quotidien de 02:00 n'a pas abouti pour le volume {{ $labels.volume }} (cible indisponible, job en échec ou volume jamais sauvegardé)."
+
+    - name: smb-111.dns
+      rules:
+        # Timeouts upstream -> SERVFAIL. Seuil : 5 % des réponses sur 5 minutes.
+        - alert: CoreDNSServfailRateHigh
+          expr: |
+            sum(rate(coredns_dns_responses_total{rcode="SERVFAIL"}[5m]))
+            /
+            sum(rate(coredns_dns_responses_total[5m]))
+            > 0.05
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "CoreDNS renvoie plus de 5 % de SERVFAIL"
+            description: "Le taux de SERVFAIL dépasse 5 % depuis 5 minutes : vérifier les upstreams (192.168.1.105/192.168.1.220) et les logs CoreDNS."
