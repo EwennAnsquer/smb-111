@@ -1,4 +1,7 @@
 ---
 server: "https://{{ vip_ip }}:6443"
+# Même résolveur que les masters : les pods des workers ne doivent jamais
+# voir le stub systemd-resolved 127.0.0.53.
+resolv-conf: /run/systemd/resolve/resolv.conf
 node-label:
   - "{{ k3s_agent_node_label }}"
