@@ -20,7 +20,10 @@ spec:
     spec:
       chart: victoria-metrics-k8s-stack
       # Versions disponibles : helm search repo victoria-metrics/victoria-metrics-k8s-stack --versions
-      version: '0.99.0'
+      # 0.99.0 bloquée : le rolling-update de Grafana reste sur un PVC RWO
+      # (volume attaché à l'ancien pod) et le déploiement ne devient jamais
+      # Ready. Repin sur 0.95.0, dernière version déployée sainement.
+      version: '0.95.0'
       sourceRef:
         kind: HelmRepository
         name: victoria-metrics
