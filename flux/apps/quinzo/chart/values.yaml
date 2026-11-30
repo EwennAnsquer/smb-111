@@ -119,10 +119,12 @@ ingress:
     secretName: ""
 
 # Utilisé seulement sans Redis (une réplique) : stocke thèmes et identifiants admin.
+# Volume Longhorn répliqué et sauvegardé : ne jamais laisser storageClass vide
+# (le PVC partirait sur local-path, sans réplication ni backup).
 persistence:
   enabled: true
   existingClaim: ""
-  storageClass: ""
+  storageClass: "longhorn"
   accessMode: ReadWriteOnce
   size: 1Gi
 
