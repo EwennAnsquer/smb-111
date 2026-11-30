@@ -180,7 +180,43 @@ Les PR issues de forks ne reçoivent pas ce secret : le contrôle SOPS est alors
 
 ### Mises à jour automatisées (Renovate)
 
-`renovate.json` configure Renovate pour les charts Helm des `HelmRelease`, les images Kubernetes (`lldap`, `python`, `busybox`), les GitHub Actions, Terraform et les collections Ansible. L'application Renovate doit être activée sur le dépôt. Les mises à jour majeures demandent une validation via le tableau de bord ; Flux et `gotk-components.yaml` restent gérés manuellement.
+`renovate.json` configure Renovate pour les charts Helm des `HelmRelease`, les images Kubernetes (`lldap`, `python`, `busybox`), les GitHub Actions, Terraform et les collections Ansible. L'application Renovate doit être activée sur le dépôt.
+
+Renovate **ouvre des PR mais ne merge jamais** (`automerge` et `platformAutomerge` désactivés) : chaque changement est relu puis mergé manuellement. Les composants critiques demandent en plus une approbation explicite dans le Dependency Dashboard avant l'ouverture de la PR :
+
+| Composant | Packages | Politique |
+|---|---|---|
+| Stockage | `longhorn` | approbation + 7 jours de stabilisation |
+| Control plane | `k3s-io/k3s`, `fluxcd/flux2` | approbation + 7 jours, mise à jour manuelle |
+| Ingress | `traefik` | approbation + 3 jours |
+| Certificats | `cert-manager`, `cert-manager-webhook-ovh` | approbation + 3 jours |
+| Monitoring | `victoria-metrics-k8s-stack`, `victoria-metrics-operator`, `alloy`, `loki` | approbation + 3 jours |
+
+Les mises à jour mineures des autres composants sont regroupées dans « mises à jour mineures (non critiques) » ; les majeures restent soumises à approbation. Les alertes de vulnérabilité (`vulnerabilityAlerts`) restent actives et ignorent l'approbation et le délai de stabilisation : un correctif de sécurité n'attend pas. `gotk-components.yaml` reste géré manuellement et n'est pas proposé par Renovate.
+
+#### Ordre de mise à jour
+
+Mettre à jour **un composant à la fois**, dans cet ordre :
+
+1. **DNS / CoreDNS** (résolveurs et Corefile k3s) ;
+2. **stockage** : Longhorn ;
+3. **ingress** : Traefik, puis certificats (cert-manager) ;
+4. **monitoring** : VictoriaMetrics, Alloy, Loki ;
+5. **apps** : Quinzo, LLDAP, etc.
+
+Avant chaque mise à jour : lire les release notes et les breaking changes, vérifier la compatibilité avec Kubernetes 1.37 et les CRDs, et pour Longhorn vérifier que tous les volumes sont `healthy` et qu'un snapshot récent existe. Ne jamais enchaîner deux composants critiques dans la même fenêtre.
+
+Procédure :
+
+1. approuver la mise à jour dans le Dependency Dashboard (composants critiques) ;
+2. relire la PR et vérifier la CI (`sops`, `gitleaks`) ;
+3. merger, puis forcer la réconciliation :
+   ```bash
+   flux reconcile kustomization infra-controllers --with-source
+   flux reconcile kustomization infra-configs --with-source
+   flux reconcile kustomization apps --with-source
+   ```
+4. contrôler le `HelmRelease` concerné (`kubectl -n <namespace> get helmrelease <nom>`) ainsi que les volumes Longhorn, et revenir en arrière si l'état passe `degraded`.
 
 ### Rotation de la clé age
 

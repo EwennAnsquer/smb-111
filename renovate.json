@@ -7,6 +7,15 @@
   ],
   "timezone": "Europe/Paris",
   "schedule": ["before 5am on monday"],
+  "automerge": false,
+  "platformAutomerge": false,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["security"],
+    "automerge": false,
+    "dependencyDashboardApproval": false,
+    "minimumReleaseAge": null
+  },
   "flux": {
     "managerFilePatterns": ["/flux/.+\\.ya?ml$/"]
   },
@@ -46,9 +55,72 @@
       "pinDigests": true
     },
     {
-      "description": "Regrouper les mises à jour mineures et correctives",
+      "description": "Stockage : Longhorn exige une validation (incident 1.13.0)",
+      "matchDepNames": ["longhorn"],
+      "matchUpdateTypes": ["major", "minor"],
+      "dependencyDashboardApproval": true,
+      "minimumReleaseAge": "7 days",
+      "groupName": "stockage : longhorn"
+    },
+    {
+      "description": "Control plane : k3s est mis à jour manuellement",
+      "matchDepNames": ["k3s-io/k3s"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "dependencyDashboardApproval": true,
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "Control plane : la CLI Flux est mise à jour manuellement",
+      "matchDepNames": ["fluxcd/flux2"],
+      "matchUpdateTypes": ["major", "minor"],
+      "dependencyDashboardApproval": true,
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "Ingress : Traefik exige une validation",
+      "matchDepNames": ["traefik"],
+      "matchUpdateTypes": ["major", "minor"],
+      "dependencyDashboardApproval": true,
+      "minimumReleaseAge": "3 days",
+      "groupName": "ingress : traefik"
+    },
+    {
+      "description": "Certificats : cert-manager exige une validation",
+      "matchDepNames": ["cert-manager", "cert-manager-webhook-ovh"],
+      "matchUpdateTypes": ["major", "minor"],
+      "dependencyDashboardApproval": true,
+      "minimumReleaseAge": "3 days",
+      "groupName": "certificats : cert-manager"
+    },
+    {
+      "description": "Monitoring : la stack VictoriaMetrics exige une validation",
+      "matchDepNames": [
+        "victoria-metrics-k8s-stack",
+        "victoria-metrics-operator",
+        "alloy",
+        "loki"
+      ],
+      "matchUpdateTypes": ["major", "minor"],
+      "dependencyDashboardApproval": true,
+      "minimumReleaseAge": "3 days",
+      "groupName": "monitoring : victoria-metrics"
+    },
+    {
+      "description": "Regrouper uniquement les mises à jour mineures et correctives non critiques",
       "matchUpdateTypes": ["minor", "patch", "digest"],
-      "groupName": "mises à jour mineures"
+      "matchDepNames": [
+        "!longhorn",
+        "!k3s-io/k3s",
+        "!fluxcd/flux2",
+        "!traefik",
+        "!cert-manager",
+        "!cert-manager-webhook-ovh",
+        "!victoria-metrics-k8s-stack",
+        "!victoria-metrics-operator",
+        "!alloy",
+        "!loki"
+      ],
+      "groupName": "mises à jour mineures (non critiques)"
     },
     {
       "description": "Les majeures nécessitent une validation manuelle",
