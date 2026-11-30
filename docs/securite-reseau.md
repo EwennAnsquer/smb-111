@@ -169,6 +169,72 @@ Flux.
   `/config` appartient à root. Un passage non-root nécessite un chown ou une
   recréation du volume, à traiter séparément.
 
+## Stockage persistant
+
+Longhorn (`longhorn`) est la cible pour toutes les données persistantes :
+deux réplicas par volume et RecurringJob `daily-backup` (groupe `default`).
+`local-path` (k3s) reste installée mais ne doit jamais recevoir de données :
+volume local au nœud, ni répliqué ni sauvegardé.
+
+### Garde-fou
+
+Le `ValidatingAdmissionPolicy` `pvc-refuse-local-path`
+(`flux/infrastructure/configs/storage/`) refuse à la création tout PVC dont
+`storageClassName` vaut `local-path`. Les PVC existants ne sont pas modifiés :
+aucune migration de données n'est faite sans plan dédié.
+
+`local-path` est annotée par défaut par k3s : elle n'est pas patchée depuis
+Flux (même logique que le ConfigMap CoreDNS géré par k3s). Tant que
+`persistence.defaultClass` reste `false` dans le HelmRelease Longhorn, tout
+nouveau PVC doit donc spécifier explicitement `storageClassName: longhorn`.
+
+### Bascule de la classe par défaut
+
+La bascule est prévue en trois temps :
+
+1. garde-fou ci-dessus + alertes (immédiat) ;
+2. augmentation des disques de 30 à 50 Go (minimum 40 Go), un nœud à la fois,
+   sans déplacement de réplicas ;
+3. `persistence.defaultClass: true` dans le HelmRelease Longhorn, une fois
+   l'espace vérifié sur les cinq nœuds.
+
+À ce moment-là, un PVC sans `storageClassName` ira sur Longhorn (la classe par
+défaut la plus récente) et le VAP continuera de refuser `local-path`.
+
+### Capacité et décision
+
+- 5 nœuds × 30 Go ; ~25 Gi de PVC × 2 réplicas = ~50 Gi de réplicas.
+- `k3s-master-2` : 7 Gi disponibles sur 29 Gi (8,8 Gi réservés), sous le seuil
+  Longhorn de 25 % : plus de nouvelles réplicas.
+- Décision : disques à 50 Go (minimum 40 Go), sans migration. Le
+  redimensionnement se fait via Terraform puis `growpart`/`resize2fs`, un
+  nœud à la fois.
+- **Masters non taintés** : ils hébergent 14 à 16 pods et une partie des
+  réplicas Longhorn. Les workers (4 Go RAM, 30 Go) ne peuvent pas absorber
+  cette charge ; un taint retirerait aussi les masters du scheduling Longhorn
+  (sauf ajout de `taint-toleration`) et réduirait la capacité. À reconsidérer
+  après augmentation RAM/disque des workers.
+- **RAM** : master-0 à 77 % ; passage à 8 Go envisagé dans une fenêtre
+  ultérieure, après vérification de la capacité de l'hôte Proxmox.
+
+Alertes associées (groupe `smb-111.storage`) :
+
+- `LonghornNodeStorageLow` / `LonghornNodeStorageCritical` : espace de
+  scheduling Longhorn < 30 % / < 15 % ;
+- `LonghornDiskUnschedulable` : disque Longhorn ne peut plus recevoir de
+  réplicas ;
+- `PersistentVolumeClaimSpaceHigh` : PVC utilisé à plus de 85 % ;
+- `PersistentVolumeClaimNotBackedUp` : PVC encore sur `local-path`.
+
+Vérification :
+
+```bash
+kubectl get sc
+kubectl get validatingadmissionpolicy pvc-refuse-local-path
+kubectl -n longhorn-system get nodes.longhorn.io
+kubectl top nodes
+```
+
 ## Vérification
 
 ```bash

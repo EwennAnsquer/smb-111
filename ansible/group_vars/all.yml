@@ -20,6 +20,13 @@ vip_interface: "eth0"
 # --- Montée de version K3s ---
 # Les serveurs k3s ne sont pas taintés par défaut : des charges peuvent y
 # tourner, il faut donc les drainer avant de les mettre à jour.
+#
+# Décision (tâche 15) : conserver ce comportement. Les masters hébergent
+# 14-16 pods et une partie des réplicas Longhorn ; les workers (4 Go RAM,
+# 30 Go) ne peuvent pas absorber cette charge. Tainter les masters retirerait
+# aussi ces nœuds du scheduling Longhorn (setting taint-toleration) et
+# réduirait la capacité disponible. À reconsidérer après augmentation
+# RAM/disque des workers et ajout des tolerations.
 k3s_upgrade_drain_masters: true
 
 # --- Kubeconfig local ---
