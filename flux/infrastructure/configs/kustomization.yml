@@ -4,6 +4,7 @@ resources:
   - cert-manager
   - monitoring
   - longhorn
+  - storage
   - traefik
   - tailscale
   - rbac
