@@ -20,7 +20,13 @@ data:
             ttl 30
         }
         prometheus :9153
-        forward . /etc/resolv.conf
+        # Upstreams internes explicites : /etc/resolv.conf du pod CoreDNS pointe
+        # vers un résolveur injoignable (8.8.8.8), ce qui casse tout le DNS du
+        # cluster. On cible les résolveurs réels des nœuds (systemd-resolved).
+        forward . 192.168.1.105 192.168.1.220 {
+            policy sequential
+            max_concurrent 1000
+        }
         cache 30
         loop
         reload
