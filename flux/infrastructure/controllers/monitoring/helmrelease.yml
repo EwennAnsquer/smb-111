@@ -66,20 +66,16 @@ spec:
     # ------------------------------------------------------------------
     vmsingle:
       spec:
-        # 15 jours : le volume de 10 Gi sature à 30 jours et passe la base en
-        # lecture seule (vmagent n'écrit plus). À réaugmenter avec le disque.
+        # 15 jours : le volume de 15 Gi doit rester sous le seuil de 100 Mo
+        # libres, sinon la base passe en lecture seule et vmagent n'écrit plus.
         retentionPeriod: '15d'
-        # Seuil temporairement abaissé (défaut 100 MB) : le volume était à 66 MB
-        # libres, ce qui bloquait la compaction et la purge des données > 15j.
-        extraArgs:
-          storage.minFreeDiskSpaceBytes: 10MB
         storage:
           storageClassName: longhorn
           accessModes:
             - ReadWriteOnce
           resources:
             requests:
-              storage: 10Gi
+              storage: 15Gi
 
       # Interface web de VictoriaMetrics (vmui) : requêtes PromQL, explorateur de métriques.
       ingress:
