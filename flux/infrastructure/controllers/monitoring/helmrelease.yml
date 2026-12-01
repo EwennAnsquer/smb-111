@@ -66,7 +66,9 @@ spec:
     # ------------------------------------------------------------------
     vmsingle:
       spec:
-        retentionPeriod: '30d'
+        # 15 jours : le volume de 10 Gi sature à 30 jours et passe la base en
+        # lecture seule (vmagent n'écrit plus). À réaugmenter avec le disque.
+        retentionPeriod: '15d'
         storage:
           storageClassName: longhorn
           accessModes:
