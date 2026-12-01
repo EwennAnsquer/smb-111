@@ -2,7 +2,7 @@
 
 Ce projet provisionne automatiquement des machines virtuelles sur **n'importe quel hyperviseur Proxmox VE** avec **Terraform**, puis configure un cluster **K3s** et **FluxCD** via **Ansible**. Flux déploie ensuite toute la stack d'infrastructure (ingress, certificats, SSO, stockage, monitoring) en GitOps.
 
-Tous les secrets du projet (variables Terraform, secrets Ansible, secrets Kubernetes) sont chiffrés avec **SOPS** et **age**, ce qui permet de les stocker en toute sécurité directement dans le dépôt Git.
+Les secrets de configuration (variables Terraform, secrets Ansible et Kubernetes) sont chiffrés avec **SOPS** et **age**, ce qui permet de les stocker en toute sécurité dans le dépôt Git. Les secrets générés au runtime (`authelia-oidc`, `sops-age`) ne sont pas versionnés : ils sont sauvegardés chiffrés vers un coffre séparé (voir `docs/sauvegardes-restauration.md`).
 
 ---
 
@@ -86,6 +86,14 @@ Les secrets du projet sont chiffrés avec une clé **age**. Pour pouvoir déploy
 
 > ⚠️ La clé privée ne doit **jamais** être stockée dans le dépôt. `.gitignore` bloque `*.agekey` et `age.agekey`, mais ces règles ne protègent pas d'un `git add -f`.
 
+Un **second destinataire age** (escrow) est déclaré dans `.sops.yaml` pour
+permettre le déchiffrement de secours. Sa clé privée est conservée hors ligne
+dans un coffre séparé (deux copies scellées) et n'est jamais présente sur le
+cluster, dans GitHub ni dans la CI. Seule sa clé publique figure dans
+`.sops.yaml` et dans `sops_escrow_recipient` (`ansible/group_vars/all.yml`).
+La procédure de sauvegarde et de restauration est décrite dans
+`docs/sauvegardes-restauration.md`.
+
 ---
 
 ## 🔑 ÉTAPE 2 : Configuration des clés SSH sur Proxmox
@@ -123,7 +131,9 @@ Pour permettre à Terraform de communiquer avec Proxmox :
 
 ## ⚙️ ÉTAPE 4 : Gestion des Secrets avec SOPS
 
-Tous les secrets sont versionnés directement dans le dépôt sous forme chiffrée. **Aucun fichier de modèle `.example` n'est nécessaire.**
+Les secrets de configuration sont versionnés directement dans le dépôt sous forme chiffrée. **Aucun fichier de modèle `.example` n'est nécessaire.**
+
+Les secrets générés par le cluster (`authelia-oidc`, `sops-age`) ne peuvent pas être versionnés : ils sont exportés chaque nuit par le rôle `secrets_backup`, chiffrés avec la clé age de secours et stockés dans un bucket séparé. Leur restauration est décrite dans `docs/sauvegardes-restauration.md`.
 
 ### Fichiers de secrets du projet :
 - **Terraform :** `terraform/secrets.enc.tfvars.json` (Contient le token API Proxmox et les accès).
@@ -220,34 +230,87 @@ Procédure :
 
 ### Rotation de la clé age
 
-À réaliser sur une machine disposant de l'ancienne clé. La clé privée ne doit jamais être commitée.
+Deux opérations distinctes sont souvent confondues :
 
-1. Générer la nouvelle clé et noter sa clé publique :
+- **ajouter ou retirer un destinataire** : `sops updatekeys` modifie seulement
+  la liste des clés qui protègent la clé de données ; les valeurs ne sont pas
+  réchiffrées ;
+- **rotation réelle** : `sops rotate` génère une nouvelle clé de données et
+  réchiffre toutes les valeurs. C'est l'opération à utiliser après une perte
+  ou une compromission.
+
+À réaliser sur une machine disposant de l'ancienne clé. La clé privée ne doit
+jamais être commitée ni affichée.
+
+1. Générer la nouvelle clé primaire et noter sa clé publique :
    ```bash
    age-keygen -o ~/.config/sops/age/keys.new.txt
    chmod 600 ~/.config/sops/age/keys.new.txt
    age-keygen -y ~/.config/sops/age/keys.new.txt
    ```
-2. Remplacer le destinataire `age:` dans `.sops.yaml` par la nouvelle clé publique. Les règles sont limitées à `ansible/`, `terraform/secrets.enc.tfvars.json` et `flux/**/*.enc.*` : ajouter une règle si un nouveau chemin chiffré est introduit.
-3. Rechiffrer les fichiers : `sops updatekeys` a besoin de l'ancienne clé pour déchiffrer la clé de données et de la nouvelle pour la réécrire. Utiliser temporairement un fichier contenant les deux clés privées :
+2. Ajouter cette clé publique aux trois règles `age:` de `.sops.yaml`, **en
+   conservant** la clé primaire actuelle et la clé escrow. Les règles couvrent
+   `ansible/`, `terraform/secrets.enc.tfvars.json` et `flux/**/*.enc.*`.
+3. Autoriser la nouvelle clé à déchiffrer les fichiers (avec l'ancienne clé
+   toujours disponible) :
    ```bash
-   cat ~/.config/sops/age/keys.txt ~/.config/sops/age/keys.new.txt > /tmp/age-rotation.txt
-   chmod 600 /tmp/age-rotation.txt
-   export SOPS_AGE_KEY_FILE=/tmp/age-rotation.txt
-   find . -path ./.git -prune -o -name '*.enc.*' -print0 | xargs -0 -n1 sops updatekeys -y
-   rm -f /tmp/age-rotation.txt
+   for f in $(find . -path ./.git -prune -o -name '*.enc.*' -print); do
+     sops --config .sops.yaml updatekeys --yes "$f" </dev/null || exit 1
+   done
    ```
-4. Vérifier le déchiffrement avec la nouvelle clé seule :
+4. Effectuer la rotation réelle des clés de données avec la nouvelle clé :
    ```bash
-   SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.new.txt sops -d terraform/secrets.enc.tfvars.json >/dev/null
-   SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.new.txt sops -d ansible/group_vars/secrets.enc.yml >/dev/null
+   export SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.new.txt
+   for f in $(find . -path ./.git -prune -o -name '*.enc.*' -print); do
+     sops --config .sops.yaml rotate --in-place "$f" </dev/null || exit 1
+   done
    ```
-5. Remplacer l'ancienne clé locale :
+5. Retirer l'ancienne clé publique de `.sops.yaml`, puis resynchroniser les
+   destinataires :
+   ```bash
+   for f in $(find . -path ./.git -prune -o -name '*.enc.*' -print); do
+     sops --config .sops.yaml updatekeys --yes "$f" </dev/null || exit 1
+   done
+   ```
+6. Vérifier le déchiffrement avec la nouvelle clé seule, et avec la clé escrow
+   seule :
+   ```bash
+   for f in $(find . -path ./.git -prune -o -name '*.enc.*' -print); do
+     SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.new.txt sops -d "$f" >/dev/null || exit 1
+     SOPS_AGE_KEY_FILE=/media/coffre/age-escrow.txt sops -d "$f" >/dev/null || exit 1
+   done
+   ```
+7. Remplacer l'ancienne clé locale :
    ```bash
    mv ~/.config/sops/age/keys.new.txt ~/.config/sops/age/keys.txt
    ```
-6. Redéployer le secret `sops-age` consommé par Flux : `deploy.sh` l'alimente depuis `$SOPS_AGE_KEY_FILE`.
-7. Vérifier la réconciliation Flux, puis supprimer les sauvegardes de l'ancienne clé.
+8. Mettre à jour le secret `sops-age` consommé par Flux, sans exposer la clé
+   en argument :
+   ```bash
+   kubectl -n flux-system create secret generic sops-age \
+     --from-file=age.agekey="$HOME/.config/sops/age/keys.txt" \
+     --dry-run=client -o yaml | kubectl apply -f -
+   kubectl -n flux-system rollout restart deployment/source-controller
+   flux reconcile source git flux-system
+   ```
+9. Mettre à jour le secret GitHub utilisé par la CI :
+   ```bash
+   gh secret set SOPS_AGE_KEY < ~/.config/sops/age/keys.txt
+   ```
+10. Vérifier la réconciliation Flux, puis supprimer les sauvegardes de
+    l'ancienne clé.
+
+> ⚠️ La rotation ne réécrit pas l'historique Git : les anciens chiffrés restent
+> déchiffrables avec l'ancienne clé. En cas de compromission réelle, envisager
+> une réécriture d'historique (`git filter-repo`) dans une tâche dédiée.
+
+Si la clé primaire est perdue, utiliser la clé escrow pour déchiffrer, générer
+une nouvelle clé primaire, puis reprendre la procédure ci-dessus. Ne jamais
+supprimer la clé escrow après une rotation : elle reste le destinataire de
+secours.
+
+La rotation des identifiants MinIO (`minio-backup-secret`, `minio_etcd_*`,
+`minio_secrets_*`) est décrite dans `docs/sauvegardes-restauration.md`.
 
 ### Visibilité du dépôt et rotation des jetons
 

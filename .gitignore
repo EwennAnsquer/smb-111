@@ -19,6 +19,10 @@ inventory*
 *secret*
 *credential*
 !*.enc.*
+# Code du rôle de sauvegarde des secrets : aucune valeur secrète, uniquement
+# des tâches et des templates.
+!ansible/roles/secrets_backup/
+!ansible/roles/secrets_backup/**
 bootstrap-users.yml
 operator-oauth.yml
 !flux/apps/quinzo/chart/templates/secret.yaml

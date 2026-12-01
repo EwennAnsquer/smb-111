@@ -38,11 +38,18 @@
       delay: 15
       changed_when: false
 
+    # La clé est écrite dans un fichier 0600 : elle n'apparaît jamais dans les
+    # arguments de kubectl (visibles via ps et dans les journaux d'audit).
     - name: Créer le secret sops-age (déchiffrement SOPS par Flux)
       ansible.builtin.shell: |
-        set -o pipefail
+        set -e -o pipefail
+        umask 077
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        printf '%s\n' "$AGE_KEY" > "$tmp/age.agekey"
+        chmod 600 "$tmp/age.agekey"
         kubectl -n {{ flux_bootstrap_namespace }} create secret generic sops-age \
-          --from-literal=age.agekey="$AGE_KEY" \
+          --from-file=age.agekey="$tmp/age.agekey" \
           --dry-run=client -o yaml | kubectl apply -f -
       args:
         executable: /bin/bash
@@ -51,23 +58,58 @@
       changed_when: false
       no_log: true
 
-    - name: Générer les secrets OIDC d'Authelia (une seule fois)
+    # Restauration prioritaire depuis une sauvegarde (flux_bootstrap_authelia_oidc_restore_dir).
+    # Sinon génération, mais jamais silencieuse sur un cluster déjà initialisé :
+    # une régénération invalide toutes les sessions OIDC.
+    - name: Générer ou restaurer les secrets OIDC d'Authelia
       ansible.builtin.shell: |
         set -e -o pipefail
+        umask 077
         kubectl create namespace authelia-system --dry-run=client -o yaml | kubectl apply -f -
         if kubectl -n authelia-system get secret authelia-oidc >/dev/null 2>&1; then
           exit 0
         fi
+
+        if [ -n "${RESTORE_DIR}" ]; then
+          jwks="${RESTORE_DIR}/oidc.jwks.rsa.4096.pem"
+          hmac="${RESTORE_DIR}/identity_providers.oidc.hmac.key"
+          if [ ! -f "$jwks" ] || [ ! -f "$hmac" ]; then
+            echo "ERREUR : fichiers OIDC de restauration absents dans ${RESTORE_DIR}" >&2
+            exit 1
+          fi
+          kubectl -n authelia-system create secret generic authelia-oidc \
+            --from-file=oidc.jwks.rsa.4096.pem="$jwks" \
+            --from-file=identity_providers.oidc.hmac.key="$hmac" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          exit 0
+        fi
+
+        if [ "${FLUX_INSTALLED}" = "true" ] && [ "${ALLOW_REGEN}" != "true" ]; then
+          echo "ERREUR : authelia-oidc absent sur un cluster déjà initialisé." >&2
+          echo "Restaurer la sauvegarde avec flux_bootstrap_authelia_oidc_restore_dir, ou forcer" >&2
+          echo "la régénération avec flux_bootstrap_allow_oidc_regeneration=true" >&2
+          echo "(les sessions OIDC seront invalidées)." >&2
+          exit 1
+        fi
+
+        echo "ATTENTION : génération de nouvelles clés OIDC (sessions invalidées)." >&2
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
         openssl genrsa -out "$tmp/oidc.jwks.rsa.4096.pem" 4096
+        openssl rand -hex 32 > "$tmp/identity_providers.oidc.hmac.key"
+        chmod 600 "$tmp/oidc.jwks.rsa.4096.pem" "$tmp/identity_providers.oidc.hmac.key"
         kubectl -n authelia-system create secret generic authelia-oidc \
           --from-file=oidc.jwks.rsa.4096.pem="$tmp/oidc.jwks.rsa.4096.pem" \
-          --from-literal=identity_providers.oidc.hmac.key="$(openssl rand -hex 32)"
+          --from-file=identity_providers.oidc.hmac.key="$tmp/identity_providers.oidc.hmac.key" \
+          --dry-run=client -o yaml | kubectl apply -f -
       args:
         executable: /bin/bash
+      environment:
+        RESTORE_DIR: "{{ flux_bootstrap_authelia_oidc_restore_dir | default('') }}"
+        ALLOW_REGEN: "{{ 'true' if (flux_bootstrap_allow_oidc_regeneration | default(false) | bool) else 'false' }}"
+        FLUX_INSTALLED: "{{ 'true' if flux_bootstrap_installed_check.rc == 0 else 'false' }}"
       register: flux_bootstrap_authelia_oidc
-      changed_when: "'secret/authelia-oidc created' in flux_bootstrap_authelia_oidc.stdout"
+      changed_when: "'secret/authelia-oidc created' in flux_bootstrap_authelia_oidc.stdout or 'secret/authelia-oidc configured' in flux_bootstrap_authelia_oidc.stdout"
 
     - name: Exécuter Flux Bootstrap Github (uniquement au tout premier déploiement)
       ansible.builtin.command: >

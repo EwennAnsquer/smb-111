@@ -11,6 +11,8 @@ non testée n'est pas une sauvegarde : le test trimestriel est obligatoire.
 | Volumes Longhorn (lldap, Authelia, Grafana, VictoriaMetrics, Alertmanager, Loki, Redis Quinzo) | RecurringJob `daily-backup` (groupe `default`) | Tous les jours à 02:00 | 14 backups par volume (~2 semaines) | Cible S3 `s3://smb-111@us-east-1/` (MinIO), secret `minio-backup-secret` |
 | etcd | `etcd-snapshot-schedule-cron` de K3s | Tous les jours à 03:00 | 14 snapshots par master | `/var/backups/k3s-etcd` sur chaque master |
 | Snapshots etcd hors site | `rclone` via `etcd-offsite-export.timer` (rôle Ansible `etcd_offsite`) | Tous les jours à 03:30 | 30 jours (`rclone delete --min-age`) | Bucket MinIO `smb-111-etcd`, préfixe `etcd/<master>/` |
+| Secrets générés (`authelia-oidc`, `sops-age`) | `secrets-backup.timer` (rôle Ansible `secrets_backup`) : archive chiffrée age escrow | Tous les jours à 03:45 | 90 jours | Bucket MinIO `smb-111-secrets`, préfixe `k8s/` |
+| Clé age de secours (escrow) | Copie manuelle scellée, hors ligne | À chaque rotation | — | Coffre séparé, deux lieux physiques |
 
 Le RecurringJob `daily-backup` appartient au groupe `default` : Longhorn
 l'applique automatiquement à tout volume qui n'a pas de `recurringJobSelector`
@@ -109,6 +111,232 @@ sudo rclone --config /etc/rclone/rclone.conf copyto \
   minio:smb-111-etcd/etcd/<master>/<snapshot> \
   /var/backups/k3s-etcd/<snapshot>
 ```
+
+## Secrets non versionnés
+
+`authelia-oidc` (JWKS RSA 4096 + clé HMAC OIDC) et `sops-age` (clé age
+utilisée par Flux) sont créés par Ansible et ne sont pas versionnés dans Git.
+S'ils sont supprimés, ils sont recréés avec de nouvelles valeurs : les
+sessions OIDC sont invalidées et les fichiers SOPS deviennent illisibles pour
+Flux. Ils sont donc sauvegardés automatiquement, chiffrés avec une clé age de
+secours (escrow) conservée hors ligne.
+
+### Inventaire
+
+| Secret | Namespace | Contenu | Recréable sans perte ? | Sauvegarde |
+|---|---|---|---|---|
+| `authelia-oidc` | `authelia-system` | JWKS RSA 4096, clé HMAC OIDC | Non (sessions OIDC invalidées) | Archive `secrets_backup` |
+| `sops-age` | `flux-system` | Clé privée age primaire | Non (déchiffrement Flux cassé) | Archive `secrets_backup` |
+| `minio-backup-secret` | `longhorn-system` | Identifiants MinIO des backups Longhorn | Oui côté MinIO, mais requis pour relire les backups | Fichier SOPS dans Git |
+| `minio_etcd_access_key` / `minio_etcd_secret_key` | hors cluster | Identifiants MinIO de l'export etcd | Oui côté MinIO | Fichier SOPS dans Git |
+| Clé age primaire | hors cluster | Déchiffrement SOPS local et CI | Non | Coffre local + `sops-age` sauvegardé |
+| Clé age escrow | hors cluster | Déchiffrement de secours | Non | Coffre hors ligne, deux copies scellées |
+
+### Sauvegarde automatique
+
+Le rôle `secrets_backup` (playbook Ansible, tag `secrets_backup`) installe
+`secrets-backup.timer` sur `masters[0]`. À 03:45, le script :
+
+1. exporte les secrets listés dans `secrets_backup_items` avec
+   `kubectl get secret -o yaml` dans un répertoire temporaire `0700` ;
+2. archive le tout en `tar.gz` ;
+3. chiffre l'archive avec la **clé publique escrow uniquement** ;
+4. envoie `secrets-<timestamp>.tar.gz.age` et son `.sha256` vers
+   `s3://smb-111-secrets/k8s/` avec `rclone` ;
+5. purge les archives de plus de 90 jours.
+
+La clé privée escrow n'est jamais présente sur le cluster : la sauvegarde est
+donc inutilisable sans le coffre hors ligne, et une compromission du bucket ne
+suffit pas à lire les secrets.
+
+Prérequis (hors dépôt) :
+
+- bucket MinIO `smb-111-secrets` **indépendant du cluster** (MinIO externe,
+  NAS ou coffre opérateur). Un bucket hébergé dans le cluster ne protégerait
+  pas d'une perte totale de celui-ci ;
+- utilisateur MinIO dédié, limité à ce bucket, avec lecture/écriture/
+  suppression ;
+- identifiants `minio_secrets_access_key` et `minio_secrets_secret_key` dans
+  `ansible/group_vars/secrets.enc.yml` (via
+  `sops ansible/group_vars/secrets.enc.yml`) ;
+- `sops_escrow_recipient` dans `ansible/group_vars/all.yml`, identique au
+  second destinataire de `.sops.yaml`.
+
+Contrôles :
+
+```bash
+sudo DRY_RUN=1 /usr/local/sbin/secrets-backup
+sudo systemctl start secrets-backup.service
+sudo journalctl -u secrets-backup.service -n 50 --no-pager
+sudo systemctl list-timers secrets-backup.timer
+sudo rclone --config /etc/rclone/rclone-secrets.conf lsf minio-secrets:smb-111-secrets/k8s/ | tail
+```
+
+### Coffre escrow
+
+La clé escrow se génère sur un poste hors ligne, jamais sur un nœud du
+cluster :
+
+```bash
+age-keygen -o /media/coffre/age-escrow.txt
+chmod 600 /media/coffre/age-escrow.txt
+age-keygen -y /media/coffre/age-escrow.txt   # clé publique à reporter dans .sops.yaml
+```
+
+Conserver deux copies scellées dans deux lieux distincts, avec la date de
+création et l'empreinte SHA-256 de la clé publique. Ne jamais la copier sur le
+cluster, dans GitHub (`SOPS_AGE_KEY` ne contient que la clé primaire), ni dans
+le dépôt. Tester le déchiffrement d'une archive au moins une fois par an.
+
+La rotation de l'escrow suit le même mécanisme que la clé primaire : générer
+une nouvelle clé hors ligne, ajouter sa clé publique dans `.sops.yaml` et dans
+`sops_escrow_recipient`, exécuter `sops updatekeys`, puis `sops rotate`, avant
+de retirer l'ancienne clé et de refaire `sops updatekeys`. Conserver l'ancienne
+clé tant que les archives qu'elle protège n'ont pas expiré (90 jours).
+
+### Restauration de `authelia-oidc` (test)
+
+Le test se fait dans un namespace jetable, sans toucher à la production.
+
+```bash
+export ESCROW_KEY=/media/coffre/age-escrow.txt
+work=$(mktemp -d); chmod 700 "$work"
+
+sudo rclone --config /etc/rclone/rclone-secrets.conf copy \
+  minio-secrets:smb-111-secrets/k8s/ "$work/" \
+  --include 'secrets-<timestamp>.tar.gz.age*'
+(cd "$work" && sha256sum -c secrets-<timestamp>.tar.gz.age.sha256)
+age -d -i "$ESCROW_KEY" -o "$work/secrets.tar.gz" "$work/secrets-<timestamp>.tar.gz.age"
+tar -xzf "$work/secrets.tar.gz" -C "$work"
+
+# Contrôle de la clé RSA sans afficher le secret
+yq -r '.data["oidc.jwks.rsa.4096.pem"]' \
+  "$work/secrets/authelia-system/authelia-oidc/secret.yaml" \
+  | base64 -d | openssl rsa -check -noout
+```
+
+Le fichier exporté est un manifeste Secret complet. Recréer le secret dans le
+namespace de test en remplaçant uniquement le namespace :
+
+```bash
+kubectl create namespace authelia-restore-test --dry-run=client -o yaml | kubectl apply -f -
+sed 's/^  namespace: authelia-system$/  namespace: authelia-restore-test/' \
+  "$work/secrets/authelia-system/authelia-oidc/secret.yaml" | kubectl apply -f -
+```
+
+Vérifier que les valeurs sont identiques à la production, sans les afficher :
+
+```bash
+diff \
+  <(kubectl -n authelia-system get secret authelia-oidc -o go-template='{{index .data "oidc.jwks.rsa.4096.pem"}}') \
+  <(kubectl -n authelia-restore-test get secret authelia-oidc -o go-template='{{index .data "oidc.jwks.rsa.4096.pem"}}')
+kubectl -n authelia-restore-test get secret authelia-oidc \
+  -o go-template='{{index .data "identity_providers.oidc.hmac.key"}}' | base64 -d | wc -c   # 64
+```
+
+Vérifier le rendu Authelia avec le chart réellement déployé :
+
+```bash
+yq '.spec.values' flux/infrastructure/controllers/authelia/helmrelease.yml > "$work/values.yaml"
+helm repo add authelia https://charts.authelia.com >/dev/null 2>&1 || true
+helm repo update authelia >/dev/null
+helm template authelia authelia/authelia --version 0.11.22 -f "$work/values.yaml" \
+  --namespace authelia-restore-test \
+  --set persistence.enabled=false --set ingress.enabled=false > "$work/authelia-rendered.yaml"
+grep -A3 'authelia-oidc' "$work/authelia-rendered.yaml"
+kubectl apply --dry-run=server -f "$work/authelia-rendered.yaml" >/dev/null
+```
+
+Nettoyage :
+
+```bash
+kubectl delete namespace authelia-restore-test --ignore-not-found
+rm -rf "$work"
+```
+
+### Restauration de `authelia-oidc` (production)
+
+Appliquer le manifeste sauvegardé dans `authelia-system`, puis redémarrer
+Authelia pour recharger le secret monté. Si les clés restaurées sont celles
+d'origine, les sessions existantes redeviennent valides.
+
+```bash
+kubectl apply -f "$work/secrets/authelia-system/authelia-oidc/secret.yaml"
+kubectl -n authelia-system rollout restart deployment/authelia
+kubectl -n authelia-system rollout status deployment/authelia --timeout=5m
+```
+
+Le rôle `flux_bootstrap` refuse désormais de régénérer silencieusement
+`authelia-oidc` sur un cluster déjà initialisé. Pour une restauration pendant
+un bootstrap, déposer les deux fichiers (`oidc.jwks.rsa.4096.pem` et
+`identity_providers.oidc.hmac.key`, `0600`) dans un répertoire `0700` du
+master et passer `flux_bootstrap_authelia_oidc_restore_dir=/chemin` avec les
+autres variables du playbook (`sops_age_key` est injectée par `deploy.sh`).
+Sans ce paramètre, forcer la régénération avec
+`flux_bootstrap_allow_oidc_regeneration=true` invalide les sessions OIDC.
+
+### Restauration de `sops-age`
+
+```bash
+kubectl apply -f "$work/secrets/flux-system/sops-age/secret.yaml"
+kubectl -n flux-system rollout restart deployment/source-controller
+kubectl -n flux-system rollout status deployment/source-controller --timeout=5m
+flux reconcile source git flux-system
+flux reconcile kustomization infra-controllers --with-source
+```
+
+### Rotation des identifiants MinIO
+
+Rotation de `minio-backup-secret` (backups Longhorn) :
+
+1. créer une nouvelle clé d'accès MinIO, limitée au bucket `smb-111`, sans
+   révoquer l'ancienne ;
+2. éditer le fichier chiffré **sans valeur en argument** :
+   ```bash
+   sops flux/infrastructure/controllers/longhorn/backup-secret.enc.yml
+   ```
+   remplacer `AWS_ACCESS_KEY_ID` et `AWS_SECRET_ACCESS_KEY`, enregistrer ;
+3. commiter, puis réconcilier et vérifier :
+   ```bash
+   flux reconcile kustomization infra-controllers --with-source
+   kubectl -n longhorn-system get backupTarget default -o yaml
+   kubectl -n longhorn-system get backups.longhorn.io
+   ```
+4. déclencher un backup manuel et vérifier qu'il passe `Completed` ;
+5. seulement ensuite, désactiver l'ancienne clé dans MinIO.
+
+Restauration de `minio-backup-secret` (par exemple sur un cluster neuf avant
+la réconciliation Flux) :
+
+```bash
+sops -d flux/infrastructure/controllers/longhorn/backup-secret.enc.yml \
+  | kubectl -n longhorn-system apply -f -
+kubectl -n longhorn-system get backupTarget default
+```
+
+Rotation de `minio_etcd_access_key` / `minio_etcd_secret_key` :
+
+```bash
+sops ansible/group_vars/secrets.enc.yml   # remplacer les deux valeurs
+ansible-playbook -i ansible/inventory.ini ansible/playbook.yml --tags etcd_offsite
+sudo DRY_RUN=1 /usr/local/sbin/etcd-offsite-export   # sur un master
+```
+
+Rotation de `minio_secrets_access_key` / `minio_secrets_secret_key` :
+
+```bash
+sops ansible/group_vars/secrets.enc.yml   # remplacer les deux valeurs
+ansible-playbook -i ansible/inventory.ini ansible/playbook.yml --tags secrets_backup
+sudo systemctl start secrets-backup.service
+sudo journalctl -u secrets-backup.service -n 50 --no-pager
+```
+
+Ne jamais utiliser `sops set '["..."]' "valeur"` : la valeur apparaîtrait dans
+l'historique du shell et les arguments du processus. Utiliser `sops edit` ou
+`age` avec stdin.
+
+La rotation de la clé age est décrite dans le README (section « Rotation de la
+clé age »).
 
 ## Test de restauration Longhorn
 
@@ -288,3 +516,6 @@ Consigner chaque test (date, environnement, volume/snapshot, résultat) :
 |---|---|---|---|---|
 | | Longhorn | | | |
 | | etcd | | | |
+| | Secrets | `authelia-oidc` (namespace de test) | | |
+| | Secrets | `sops-age` | | |
+| | Secrets | Déchiffrement archive avec clé escrow | | |

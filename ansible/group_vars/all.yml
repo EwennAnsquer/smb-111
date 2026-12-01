@@ -40,6 +40,26 @@ minio_etcd_endpoint: "https://minio-backend.azby.fr"
 minio_etcd_bucket: "smb-111-etcd"
 minio_etcd_region: "us-east-1"
 
+# --- Sauvegarde des secrets non versionnés ---
+# Clé publique age de secours (escrow). La clé privée correspondante est
+# conservée hors ligne dans un coffre séparé : ne jamais la copier sur le
+# cluster ni dans le dépôt. Cette valeur doit rester identique au second
+# destinataire de .sops.yaml.
+sops_escrow_recipient: "age13q9llpnrdxs75mmjhnvmsns9xrtj0pat5e2rc247z2fpr6gmrpvsqepcnk"
+
+# Bucket MinIO distinct, utilisé par le rôle secrets_backup. Les identifiants
+# (minio_secrets_access_key / minio_secrets_secret_key) vivent dans
+# group_vars/secrets.enc.yml (SOPS). Le bucket doit être hébergé hors du
+# cluster pour survivre à sa perte totale.
+minio_secrets_endpoint: "https://minio-backend.azby.fr"
+minio_secrets_bucket: "smb-111-secrets"
+minio_secrets_region: "us-east-1"
+
+# Planification de la sauvegarde : après l'export etcd de 03:30.
+secrets_backup_schedule: "*-*-* 03:45:00"
+secrets_backup_random_delay: 5m
+secrets_backup_retention_days: 90
+
 # Répertoire de métriques textfile lu par node-exporter (rôle common).
 node_exporter_textfile_dir: /var/lib/node-exporter/textfile
 
@@ -48,5 +68,10 @@ node_exporter_textfile_dir: /var/lib/node-exporter/textfile
 #   github_token: "ghp_..."
 # minio_etcd_access_key / minio_etcd_secret_key : dans le même fichier SOPS,
 #   ajoutés avec `sops ansible/group_vars/secrets.enc.yml`.
+# minio_secrets_access_key / minio_secrets_secret_key : idem, pour le bucket
+#   de sauvegarde des secrets (rôle secrets_backup).
 # sops_age_key : injecté automatiquement par deploy.sh depuis
 #   ~/.config/sops/age/keys.txt (rien à stocker dans le dépôt)
+#
+# La clé privée escrow (sops_escrow_recipient) ne doit jamais être ajoutée
+# ici : elle reste dans le coffre hors ligne.

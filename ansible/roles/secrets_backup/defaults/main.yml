@@ -1,0 +1,38 @@
+---
+# Rôle secrets_backup : sauvegarde chiffrée des secrets non versionnés.
+#
+# authelia-oidc (JWKS RSA + HMAC) et sops-age (clé age de Flux) sont créés par
+# le rôle flux_bootstrap et ne sont pas dans Git. Leur perte invalide les
+# sessions OIDC ou rend les fichiers SOPS illisibles. Ils sont exportés chaque
+# nuit, chiffrés avec la clé age de secours (escrow), puis envoyés vers un
+# bucket MinIO distinct.
+#
+# La clé privée escrow ne réside jamais sur le cluster : seule sa clé publique
+# (sops_escrow_recipient) est utilisée par ce rôle. La restauration se fait
+# depuis un poste hors ligne disposant du coffre.
+
+secrets_backup_kubeconfig: /etc/rancher/k3s/k3s.yaml
+secrets_backup_age_package: age
+secrets_backup_rclone_package: rclone
+
+# Secrets exportés. Ajouter ici tout secret généré qui n'est pas versionné.
+secrets_backup_items:
+  - namespace: authelia-system
+    name: authelia-oidc
+  - namespace: flux-system
+    name: sops-age
+
+# Remote rclone (les identifiants viennent de group_vars/secrets.enc.yml).
+secrets_backup_remote: minio-secrets
+secrets_backup_config_dir: /etc/rclone
+secrets_backup_config_file: "{{ secrets_backup_config_dir }}/rclone-secrets.conf"
+secrets_backup_cache_dir: /var/cache/rclone-secrets
+secrets_backup_log_file: /var/log/rclone-secrets.log
+secrets_backup_state_dir: /var/lib/secrets-backup
+secrets_backup_work_dir: /var/lib/secrets-backup/work
+secrets_backup_prefix: k8s
+secrets_backup_retention_days: 90
+
+# Planification : après le snapshot K3s (03:00) et l'export etcd (03:30).
+secrets_backup_schedule: "*-*-* 03:45:00"
+secrets_backup_random_delay: 5m

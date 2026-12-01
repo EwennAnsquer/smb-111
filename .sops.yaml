@@ -1,11 +1,17 @@
 # Règles SOPS limitées aux fichiers réellement chiffrés du dépôt.
 # Les autres YAML (gotk-components.yaml, manifests Flux, charts) ne doivent
 # jamais être chiffrés par erreur.
+#
+# Deux destinataires age sont déclarés pour chaque règle :
+#   - la clé primaire, utilisée par deploy.sh et la CI (secret GitHub) ;
+#   - la clé de secours (escrow), conservée hors ligne dans un coffre séparé.
+# La clé privée escrow ne doit jamais être copiée sur le cluster ni dans le
+# dépôt : seule sa clé publique figure ici.
 creation_rules:
   - path_regex: ^ansible/.*\.enc\.ya?ml$
-    age: "age1vh8zt4kg9j9acsx3jwxqz3yyssg25qtx7u0chaymjpr6k2vzq39szc4y5a"
+    age: "age1vh8zt4kg9j9acsx3jwxqz3yyssg25qtx7u0chaymjpr6k2vzq39szc4y5a,age13q9llpnrdxs75mmjhnvmsns9xrtj0pat5e2rc247z2fpr6gmrpvsqepcnk"
   - path_regex: ^terraform/secrets\.enc\.tfvars\.json$
-    age: "age1vh8zt4kg9j9acsx3jwxqz3yyssg25qtx7u0chaymjpr6k2vzq39szc4y5a"
+    age: "age1vh8zt4kg9j9acsx3jwxqz3yyssg25qtx7u0chaymjpr6k2vzq39szc4y5a,age13q9llpnrdxs75mmjhnvmsns9xrtj0pat5e2rc247z2fpr6gmrpvsqepcnk"
   - path_regex: ^flux/.*\.enc\.ya?ml$
     encrypted_regex: '^(data|stringData)$'
-    age: "age1vh8zt4kg9j9acsx3jwxqz3yyssg25qtx7u0chaymjpr6k2vzq39szc4y5a"
+    age: "age1vh8zt4kg9j9acsx3jwxqz3yyssg25qtx7u0chaymjpr6k2vzq39szc4y5a,age13q9llpnrdxs75mmjhnvmsns9xrtj0pat5e2rc247z2fpr6gmrpvsqepcnk"

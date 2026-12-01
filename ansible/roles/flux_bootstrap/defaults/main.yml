@@ -2,3 +2,14 @@
 flux_bootstrap_kubeconfig: /etc/rancher/k3s/k3s.yaml
 flux_bootstrap_namespace: flux-system
 flux_bootstrap_install_url: https://fluxcd.io/install.sh
+
+# Restauration des clés OIDC depuis une sauvegarde (répertoire 0600 sur le
+# master, contenant oidc.jwks.rsa.4096.pem et
+# identity_providers.oidc.hmac.key). Laisser vide pour générer de nouvelles
+# clés lors du tout premier déploiement.
+flux_bootstrap_authelia_oidc_restore_dir: ""
+
+# Autorise la régénération des clés OIDC si le secret est absent sur un cluster
+# déjà initialisé. Les sessions OIDC existantes seront invalidées : préférer
+# une restauration depuis la sauvegarde.
+flux_bootstrap_allow_oidc_regeneration: false

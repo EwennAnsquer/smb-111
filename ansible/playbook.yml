@@ -58,3 +58,13 @@
   roles:
     - role: flux_bootstrap
       tags: [flux]
+
+# Sauvegarde des secrets générés par le cluster (authelia-oidc, sops-age).
+# Les valeurs sont chiffrées avec la clé age de secours avant l'envoi : la clé
+# privée escrow reste dans le coffre hors ligne.
+- name: Sauvegarde des secrets non versionnés
+  hosts: masters[0]
+  become: true
+  roles:
+    - role: secrets_backup
+      tags: [secrets_backup]
