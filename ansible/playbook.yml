@@ -27,6 +27,8 @@
       tags: [k3s_server]
     - role: kube_vip
       tags: [kube_vip]
+    - role: etcd_offsite
+      tags: [etcd_offsite]
 
 - name: Nœuds workers
   hosts: workers

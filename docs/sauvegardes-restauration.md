@@ -10,7 +10,7 @@ non testée n'est pas une sauvegarde : le test trimestriel est obligatoire.
 |---|---|---|---|---|
 | Volumes Longhorn (lldap, Authelia, Grafana, VictoriaMetrics, Alertmanager, Loki, Redis Quinzo) | RecurringJob `daily-backup` (groupe `default`) | Tous les jours à 02:00 | 14 backups par volume (~2 semaines) | Cible S3 `s3://smb-111@us-east-1/` (MinIO), secret `minio-backup-secret` |
 | etcd | `etcd-snapshot-schedule-cron` de K3s | Tous les jours à 03:00 | 14 snapshots par master | `/var/backups/k3s-etcd` sur chaque master |
-| Snapshots etcd hors site | `rclone` (voir plus bas) | Après chaque snapshot | Politique du bucket MinIO | Bucket MinIO dédié |
+| Snapshots etcd hors site | `rclone` via `etcd-offsite-export.timer` (rôle Ansible `etcd_offsite`) | Tous les jours à 03:30 | 30 jours (`rclone delete --min-age`) | Bucket MinIO `smb-111-etcd`, préfixe `etcd/<master>/` |
 
 Le RecurringJob `daily-backup` appartient au groupe `default` : Longhorn
 l'applique automatiquement à tout volume qui n'a pas de `recurringJobSelector`
@@ -34,64 +34,81 @@ kubectl -n longhorn-system get backups.longhorn.io
 kubectl -n longhorn-system get volumes.longhorn.io -o json   # labels de groupe
 
 # Dernier backup réussi par volume (métrique VictoriaMetrics)
-kubectl -n monitoring-system port-forward svc/vmsingle-vm-stack 8428:8428 &
+kubectl -n monitoring-system port-forward svc/vmsingle-vm-stack-victoria-metrics-k8s-stack 8428:8428 &
 curl -s 'http://localhost:8428/api/v1/query?query=longhorn_volume_last_backup_at'
 
 # Snapshots etcd sur un master
 ssh root@<master> 'k3s etcd-snapshot list && ls -lh /var/backups/k3s-etcd'
 
-# Intégrité d'un snapshot etcd (archive zip)
-ssh root@<master> 'unzip -t /var/backups/k3s-etcd/<snapshot>.zip'
+# Intégrité d'un snapshot etcd (BoltDB brut, sans extension)
+ssh root@<master> 'f=$(ls -1t /var/backups/k3s-etcd/etcd-snapshot-* | head -1); file "$f"; etcdutl snapshot status "$f" -w table'
 ```
+
+Les snapshots K3s ne sont pas compressés : ce sont des fichiers BoltDB bruts,
+sans extension. `unzip -t` ne s'applique qu'aux snapshots compressés
+(`etcd-snapshot-compress: true`).
 
 Alertes associées (groupe `smb-111.backups`) :
 
 - `LonghornBackupFailed` : un Backup est passé en erreur (état 4) récemment.
 - `LonghornBackupTooOld` : aucun backup réussi depuis plus de 26 h pour un
   volume (ou volume jamais sauvegardé).
+- `EtcdSnapshotTooOld` : le snapshot etcd local le plus récent a plus de 26 h.
+- `EtcdOffsiteExportFailed` : le dernier export rclone hors site a échoué.
+- `EtcdOffsiteExportTooOld` : aucun export hors site réussi depuis plus de 26 h.
+- `EtcdOffsiteMetricsMissing` : les métriques d'export ne sont plus scrapées.
 
 ## Export hors site des snapshots etcd
 
-À exécuter sur chaque master. Les identifiants MinIO ne doivent **jamais** être
-commités : le fichier `rclone` reste en `0600 root:root` sur la machine.
+L'export est automatisé sur chaque master par le rôle Ansible `etcd_offsite` :
+le timer systemd `etcd-offsite-export.timer` s'exécute à 03:30, 30 minutes après
+le snapshot K3s de 03:00. Le script `etcd-offsite-export` :
+
+1. sélectionne le snapshot le plus récent terminé dans `/var/backups/k3s-etcd` ;
+2. vérifie son intégrité avec `etcdutl snapshot status` ;
+3. le copie vers `s3://smb-111-etcd/etcd/<master>/` avec `rclone copy` ;
+4. purge les objets de plus de 30 jours avec `rclone delete --min-age 30d`.
+
+Les snapshots K3s ne sont pas compressés (`etcd-snapshot-compress` désactivé) :
+ce sont des fichiers BoltDB **sans extension**, pas des archives zip. Le filtre
+`rclone` porte donc sur `etcd-snapshot-*`, jamais sur `*.zip`.
+
+### Prérequis (hors dépôt)
+
+- bucket MinIO dédié `smb-111-etcd` et utilisateur dédié, avec accès
+  lecture/écriture/suppression limité à ce bucket ;
+- identifiants ajoutés dans `ansible/group_vars/secrets.enc.yml` avec
+  `sops ansible/group_vars/secrets.enc.yml` : `minio_etcd_access_key` et
+  `minio_etcd_secret_key`. Ils ne sont jamais commités en clair ; le fichier
+  généré reste en `0600 root:root` sur les masters (`/etc/rclone/rclone.conf`).
+
+### Déploiement et contrôles
 
 ```bash
-# 1. Installer rclone (Debian 13)
-sudo apt-get update && sudo apt-get install -y rclone
+# Appliquer le rôle sur les masters (après résolution d'un incident en cours)
+ansible-playbook -i ansible/inventory.ini ansible/playbook.yml --tags etcd_offsite
 
-# 2. Configurer le remote MinIO (interactif, une seule fois par master)
-sudo rclone config
-#   n) New remote
-#   name> minio
-#   Storage> s3
-#   provider> Minio
-#   env_auth> false
-#   access_key_id> <clé>
-#   secret_access_key> <secret>
-#   endpoint> https://<hôte-minio>
-sudo chmod 600 /root/.config/rclone/rclone.conf
+# Simulation sans écriture distante
+sudo DRY_RUN=1 /usr/local/sbin/etcd-offsite-export
 
-# 3. Test manuel
-sudo rclone sync /var/backups/k3s-etcd minio:<bucket>/etcd/$(hostname) \
-  --include '*.zip' --verbose
-```
-
-Planification quotidienne (30 minutes après le snapshot K3s) :
-
-```cron
-# /etc/cron.d/k3s-etcd-offsite — root uniquement
-30 3 * * * root rclone sync /var/backups/k3s-etcd minio:<bucket>/etcd/$(hostname) --include '*.zip' --log-file /var/log/rclone-etcd.log
-```
-
-Contrôles :
-
-```bash
+# Logs et planification
+sudo journalctl -u etcd-offsite-export.service -n 50 --no-pager
 sudo tail -n 20 /var/log/rclone-etcd.log
-sudo rclone lsf minio:<bucket>/etcd/$(hostname)/ | tail
+sudo systemctl list-timers etcd-offsite-export.timer
+
+# Contenu du bucket et objets expirés
+sudo rclone --config /etc/rclone/rclone.conf lsf minio:smb-111-etcd/etcd/$(hostname -s)/ | tail
+sudo rclone --config /etc/rclone/rclone.conf lsf minio:smb-111-etcd/etcd/$(hostname -s)/ --min-age 30d
 ```
 
 En cas de perte d'un master, récupérer le snapshot depuis MinIO puis le placer
-dans `/var/backups/k3s-etcd` avant la restauration.
+dans `/var/backups/k3s-etcd` avant la restauration :
+
+```bash
+sudo rclone --config /etc/rclone/rclone.conf copyto \
+  minio:smb-111-etcd/etcd/<master>/<snapshot> \
+  /var/backups/k3s-etcd/<snapshot>
+```
 
 ## Test de restauration Longhorn
 
@@ -182,41 +199,86 @@ nouveau volume, la bascule se fait ensuite en connaissance de cause.
 
 ## Test de restauration etcd
 
-La restauration etcd est **destructive et cluster-wide**. Un test complet se fait
+La restauration etcd est **destructive et cluster-wide**. Le test complet se fait
 sur un cluster jetable (ou pendant un incident réel), jamais sur la production
 sans raison. Le test trimestriel peut se limiter au contrôle d'intégrité.
 
-1. Contrôle d'intégrité (non destructif) :
+### Contrôle d'intégrité (non destructif)
 
 ```bash
-ssh root@<master> 'unzip -t /var/backups/k3s-etcd/<snapshot>.zip'
+# Sur un master : le snapshot est un fichier BoltDB brut, sans extension.
+f=$(ls -1t /var/backups/k3s-etcd/etcd-snapshot-* | head -1)
+file "$f"
+sudo etcdutl snapshot status "$f" -w table
 ```
 
-2. Restauration complète (procédure d'incident, détaillée dans l'en-tête de
-   `ansible/upgrade-k3s.yml`) :
+`etcdutl` est installé par le rôle `etcd_offsite` (version épinglée, alignée sur
+l'etcd embarqué par K3s). `unzip -t` ne s'applique qu'aux snapshots compressés
+(`etcd-snapshot-compress: true`) : dans ce cas, extraire `snapshot.db` de
+l'archive avant `etcdutl snapshot status`.
+
+Lors d'une montée de version de K3s, aligner `etcd_offsite_etcdutl_version`
+(dans `ansible/roles/etcd_offsite/defaults/main.yml`) sur l'etcd embarqué. En cas
+d'incompatibilité, l'export échoue volontairement plutôt que d'envoyer un
+snapshot non vérifié.
+
+### Prérequis de restauration
+
+- sauvegarder `/var/lib/rancher/k3s/server/token` : il dérive la clé qui chiffre
+  les données sensibles du snapshot et est **obligatoire** pour restaurer sur un
+  nouvel hôte ;
+- si le chiffrement des secrets est activé (`secrets-encryption: true`),
+  sauvegarder aussi `/var/lib/rancher/k3s/server/cred/encryption-config.json` et
+  `/var/lib/rancher/k3s/server/cred/encryption-state.json`. Vérifier avec
+  `sudo k3s secrets-encrypt status` ;
+- sur le cluster actuel, le chiffrement des secrets n'est pas activé : le
+  contrôle doit néanmoins être refait après tout changement de configuration.
+
+### Restauration complète (cluster jetable)
+
+1. Récupérer le snapshot depuis MinIO et vérifier son intégrité :
 
 ```bash
-# Sur les 3 masters : arrêter K3s
-sudo systemctl stop k3s
+sudo rclone --config /etc/rclone/rclone.conf copyto \
+  minio:smb-111-etcd/etcd/<master>/<snapshot> \
+  /var/backups/k3s-etcd/<snapshot>
+sudo etcdutl snapshot status /var/backups/k3s-etcd/<snapshot> -w table
+```
 
-# Sur UN SEUL master : restaurer le snapshot (opération destructive)
+2. Sur tous les nœuds, arrêter K3s et les processus de pods :
+
+```bash
+sudo /usr/local/bin/k3s-killall.sh
+```
+
+3. Sur **un seul** master, restaurer le snapshot (opération destructive) :
+
+```bash
 sudo k3s server --cluster-reset \
   --cluster-reset-restore-path=/var/backups/k3s-etcd/<snapshot>
+# Sur un nouvel hôte, ajouter le jeton d'origine :
+#   --token=<valeur-de-/var/lib/rancher/k3s/server/token>
 sudo systemctl start k3s
+```
 
-# Sur les autres masters : supprimer l'état etcd local, puis redémarrer
+4. Sur les autres masters, supprimer l'état etcd local, puis redémarrer :
+
+```bash
 sudo rm -rf /var/lib/rancher/k3s/server/db
 sudo systemctl start k3s
 ```
 
-3. Vérifier la reprise :
+5. Vérifier la reprise :
 
 ```bash
 kubectl get --raw /healthz
 kubectl get --raw /healthz/etcd
 kubectl get nodes
 kubectl -n longhorn-system get pods
+sudo k3s secrets-encrypt status   # si le chiffrement est activé
 ```
+
+Consigner le test dans le journal ci-dessous.
 
 ## Journal des tests
 

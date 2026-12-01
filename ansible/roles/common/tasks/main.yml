@@ -40,3 +40,13 @@
     path: /etc/fstab
     regexp: '^([^#].*\sswap\s.*)$'
     replace: '# \1'
+
+# Répertoire lu par le collecteur textfile de node-exporter. Il expose l'âge
+# du dernier snapshot etcd et le résultat de l'export hors site (rôle etcd_offsite).
+- name: Créer le répertoire des métriques textfile node-exporter
+  ansible.builtin.file:
+    path: "{{ node_exporter_textfile_dir | default('/var/lib/node-exporter/textfile') }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'

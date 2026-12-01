@@ -72,6 +72,45 @@ spec:
             summary: "Pas de backup réussi depuis >26 h : {{ $labels.pvc_namespace }}/{{ $labels.pvc }}"
             description: "Le backup quotidien de 02:00 n'a pas abouti pour le volume {{ $labels.volume }} (cible indisponible, job en échec ou volume jamais sauvegardé)."
 
+        # Le snapshot local est créé à 03:00 : 26 h laissent une exécution de marge.
+        - alert: EtcdSnapshotTooOld
+          expr: time() - max by (instance) (etcd_snapshot_local_last_created_timestamp_seconds) > 26 * 3600
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Snapshot etcd local trop ancien : {{ $labels.instance }}"
+            description: "Le dernier snapshot etcd de {{ $labels.instance }} date de plus de 26 h. Vérifier etcd-snapshot-schedule-cron et le contenu de /var/backups/k3s-etcd."
+
+        # Le timer d'export tourne à 03:30 ; un échec persiste jusqu'au passage suivant.
+        - alert: EtcdOffsiteExportFailed
+          expr: etcd_offsite_export_last_run_success == 0
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Échec de l'export etcd hors site : {{ $labels.instance }}"
+            description: "Le dernier export rclone vers MinIO a échoué sur {{ $labels.instance }}. Vérifier journalctl -u etcd-offsite-export.service et l'accès à minio-backend.azby.fr."
+
+        - alert: EtcdOffsiteExportTooOld
+          expr: time() - max by (instance) (etcd_offsite_export_last_success_timestamp_seconds) > 26 * 3600
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pas d'export etcd réussi depuis >26 h : {{ $labels.instance }}"
+            description: "Le timer etcd-offsite-export.timer n'a pas réussi à exporter le snapshot etcd de {{ $labels.instance }} depuis plus de 26 h (timer arrêté, credentials invalides ou MinIO injoignable)."
+
+        # Détecte un collecteur textfile non configuré ou un répertoire absent.
+        - alert: EtcdOffsiteMetricsMissing
+          expr: absent(etcd_offsite_export_last_run_success)
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Métriques d'export etcd absentes"
+            description: "Aucune métrique etcd_offsite_export_* n'est scrapée : vérifier le collecteur textfile de node-exporter et le répertoire /var/lib/node-exporter/textfile."
+
     - name: smb-111.dns
       rules:
         # Timeouts upstream -> SERVFAIL. Seuil : 5 % des réponses sur 5 minutes.

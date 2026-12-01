@@ -1,0 +1,40 @@
+---
+# Rôle etcd_offsite : export quotidien des snapshots etcd vers MinIO.
+#
+# Les snapshots K3s ne sont pas compressés : ce sont des fichiers BoltDB bruts,
+# sans extension. Le filtre rclone porte donc sur "etcd-snapshot-*" et non sur
+# "*.zip". L'intégrité est vérifiée avec etcdutl avant l'envoi.
+
+etcd_offsite_rclone_package: rclone
+
+# etcdutl doit rester aligné sur l'etcd embarqué par K3s (voir k3s_version).
+# k3s v1.37.2 utilise etcd 3.7.x : mettre à jour cette version lors d'une
+# montée de version majeure de K3s.
+etcd_offsite_etcdutl_version: "3.7.1"
+etcd_offsite_etcdutl_archive: "etcd-v{{ etcd_offsite_etcdutl_version }}-linux-amd64.tar.gz"
+etcd_offsite_etcdutl_url: >-
+  https://github.com/etcd-io/etcd/releases/download/v{{ etcd_offsite_etcdutl_version }}/{{ etcd_offsite_etcdutl_archive }}
+etcd_offsite_etcdutl_checksum: "sha256:e8cd3fa8064c98137c5dbd78b76f969417ace84efb83c481041d7a52ffdd8fb9"
+etcd_offsite_etcdutl_cache: /var/cache/etcdutl
+etcd_offsite_etcdutl_dir: "/opt/etcd-v{{ etcd_offsite_etcdutl_version }}"
+etcd_offsite_etcdutl_bin: /usr/local/bin/etcdutl
+
+# Remote rclone (les identifiants viennent de group_vars/secrets.enc.yml).
+etcd_offsite_remote: minio
+etcd_offsite_config_dir: /etc/rclone
+etcd_offsite_config_file: "{{ etcd_offsite_config_dir }}/rclone.conf"
+etcd_offsite_cache_dir: /var/cache/rclone
+etcd_offsite_log_file: /var/log/rclone-etcd.log
+# Rétention distante, plus longue que la rétention locale (14 snapshots).
+etcd_offsite_retention_days: 30
+
+# Snapshots locaux.
+etcd_offsite_snapshot_dir: "{{ k3s_server_etcd_snapshot_dir | default('/var/backups/k3s-etcd') }}"
+# Ignore un snapshot encore en cours d'écriture (snapshot K3s à 03:00).
+etcd_offsite_min_snapshot_age_minutes: 5
+etcd_offsite_state_dir: /var/lib/etcd-offsite
+etcd_offsite_textfile_dir: "{{ node_exporter_textfile_dir | default('/var/lib/node-exporter/textfile') }}"
+
+# Planification : 30 minutes après le snapshot K3s de 03:00.
+etcd_offsite_schedule: "*-*-* 03:30:00"
+etcd_offsite_random_delay: 5m

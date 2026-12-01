@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Export hors site des snapshots etcd vers MinIO.
+# Généré par Ansible (rôle etcd_offsite) : ne pas modifier à la main.
+#
+# Les snapshots K3s sont des fichiers BoltDB bruts, sans extension. Ils sont
+# vérifiés avec etcdutl avant l'envoi, puis copiés avec rclone. La rétention
+# distante est appliquée avec rclone delete --min-age.
+set -euo pipefail
+
+readonly SNAPSHOT_DIR="{{ etcd_offsite_snapshot_dir }}"
+REMOTE="{{ etcd_offsite_remote }}:{{ minio_etcd_bucket }}/etcd/$(hostname -s)"
+readonly REMOTE
+readonly CONFIG="{{ etcd_offsite_config_file }}"
+readonly RETENTION_DAYS="{{ etcd_offsite_retention_days }}"
+readonly TEXTFILE_DIR="{{ etcd_offsite_textfile_dir }}"
+readonly STATE_DIR="{{ etcd_offsite_state_dir }}"
+readonly STATE_FILE="${STATE_DIR}/last-success"
+readonly CACHE_DIR="{{ etcd_offsite_cache_dir }}"
+readonly LOG_FILE="{{ etcd_offsite_log_file }}"
+readonly MIN_AGE="{{ etcd_offsite_min_snapshot_age_minutes }}"
+readonly ETCDUTL="{{ etcd_offsite_etcdutl_bin }}"
+readonly DRY_RUN="${DRY_RUN:-0}"
+
+readonly RCLONE=(
+  rclone
+  --config "${CONFIG}"
+  --cache-dir "${CACHE_DIR}"
+  --log-file "${LOG_FILE}"
+  --log-level INFO
+)
+
+mkdir -p "${STATE_DIR}" "${TEXTFILE_DIR}" "${CACHE_DIR}"
+
+local_ts=0
+success_ts=$(cat "${STATE_FILE}" 2>/dev/null || echo 0)
+rc=0
+
+write_metrics() {
+  # Un dry-run ne prouve pas l'export : ne pas modifier les métriques, sinon
+  # il masquerait un échec réel jusqu'au passage suivant du timer.
+  if [ "${DRY_RUN}" = "1" ]; then
+    return 0
+  fi
+
+  local run_ts
+  run_ts=$(date +%s)
+  local tmp="${TEXTFILE_DIR}/etcd_offsite.prom.tmp"
+
+  cat > "${tmp}" <<EOF
+# HELP etcd_snapshot_local_last_created_timestamp_seconds Date du snapshot etcd local le plus récent.
+# TYPE etcd_snapshot_local_last_created_timestamp_seconds gauge
+etcd_snapshot_local_last_created_timestamp_seconds ${local_ts}
+# HELP etcd_offsite_export_last_run_success Résultat du dernier export hors site (1 = succès).
+# TYPE etcd_offsite_export_last_run_success gauge
+etcd_offsite_export_last_run_success $([ "${rc}" -eq 0 ] && echo 1 || echo 0)
+# HELP etcd_offsite_export_last_run_timestamp_seconds Date du dernier passage du timer.
+# TYPE etcd_offsite_export_last_run_timestamp_seconds gauge
+etcd_offsite_export_last_run_timestamp_seconds ${run_ts}
+# HELP etcd_offsite_export_last_success_timestamp_seconds Date du dernier export réussi.
+# TYPE etcd_offsite_export_last_success_timestamp_seconds gauge
+etcd_offsite_export_last_success_timestamp_seconds ${success_ts}
+EOF
+
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${TEXTFILE_DIR}/etcd_offsite.prom"
+}
+
+# Écrit les métriques quel que soit le résultat (succès ou échec).
+trap 'rc=$?; write_metrics' EXIT
+
+# Snapshot le plus récent, en ignorant un fichier encore en cours d'écriture.
+snapshot=$(find "${SNAPSHOT_DIR}" -maxdepth 1 -type f -name 'etcd-snapshot-*' \
+  -mmin +"${MIN_AGE}" -printf '%T@ %p\n' 2>/dev/null \
+  | sort -n | tail -1 | cut -d' ' -f2-)
+
+if [ -z "${snapshot}" ]; then
+  echo "Aucun snapshot etcd terminé dans ${SNAPSHOT_DIR}" >&2
+  exit 1
+fi
+
+local_ts=$(stat -c %Y "${snapshot}")
+echo "Snapshot local : ${snapshot} (${local_ts})"
+
+if ! "${ETCDUTL}" snapshot status "${snapshot}" -w table; then
+  echo "Snapshot invalide : ${snapshot}" >&2
+  exit 1
+fi
+
+rclone_args=()
+if [ "${DRY_RUN}" = "1" ]; then
+  rclone_args+=(--dry-run)
+  echo "Mode dry-run : aucune modification distante."
+fi
+
+# Copie sans suppression : un snapshot local disparu reste disponible hors site.
+if ! "${RCLONE[@]}" copy "${SNAPSHOT_DIR}" "${REMOTE}" \
+  --include 'etcd-snapshot-*' --min-age "${MIN_AGE}m" --checksum \
+  --transfers 1 "${rclone_args[@]}"; then
+  echo "Échec de la copie vers ${REMOTE}" >&2
+  exit 1
+fi
+
+if ! "${RCLONE[@]}" delete "${REMOTE}" \
+  --include 'etcd-snapshot-*' --min-age "${RETENTION_DAYS}d" "${rclone_args[@]}"; then
+  echo "Échec de la purge distante (rétention ${RETENTION_DAYS} j)" >&2
+  exit 1
+fi
+
+if [ "${DRY_RUN}" != "1" ]; then
+  success_ts=$(date +%s)
+  echo "${success_ts}" > "${STATE_FILE}"
+fi
+
+echo "Export terminé vers ${REMOTE}"

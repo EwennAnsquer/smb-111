@@ -1,0 +1,12 @@
+[{{ etcd_offsite_remote }}]
+type = s3
+provider = Minio
+env_auth = false
+access_key_id = {{ minio_etcd_access_key }}
+secret_access_key = {{ minio_etcd_secret_key }}
+endpoint = {{ minio_etcd_endpoint }}
+region = {{ minio_etcd_region }}
+force_path_style = true
+{% if minio_etcd_ca_cert is defined and minio_etcd_ca_cert | length > 0 %}
+ca_cert = {{ minio_etcd_ca_cert }}
+{% endif %}

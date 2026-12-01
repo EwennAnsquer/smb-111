@@ -1,0 +1,9 @@
+{{ etcd_offsite_log_file }} {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 root root
+}

@@ -1,0 +1,24 @@
+[Unit]
+Description=Export hors site des snapshots etcd vers MinIO
+Documentation=https://github.com/EwennAnsquer/smb-111/blob/main/docs/sauvegardes-restauration.md
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists={{ etcd_offsite_snapshot_dir }}
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -n /run/lock/etcd-offsite-export.lock /usr/local/sbin/etcd-offsite-export
+User=root
+Group=root
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=30min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ReadWritePaths={{ etcd_offsite_textfile_dir }} {{ etcd_offsite_state_dir }} {{ etcd_offsite_cache_dir }} /var/log /run/lock

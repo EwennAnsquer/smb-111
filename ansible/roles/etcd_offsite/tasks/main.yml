@@ -1,0 +1,166 @@
+---
+- name: Vérifier que les identifiants MinIO etcd sont fournis
+  ansible.builtin.assert:
+    that:
+      - minio_etcd_access_key is defined
+      - minio_etcd_access_key | length > 0
+      - minio_etcd_secret_key is defined
+      - minio_etcd_secret_key | length > 0
+    fail_msg: >-
+      Renseigner minio_etcd_access_key et minio_etcd_secret_key dans
+      ansible/group_vars/secrets.enc.yml avec
+      `sops ansible/group_vars/secrets.enc.yml`, ou les passer avec -e.
+    quiet: true
+
+- name: Installer rclone
+  ansible.builtin.apt:
+    name: "{{ etcd_offsite_rclone_package }}"
+    state: present
+    update_cache: true
+
+# ---------- etcdutl ----------
+- name: Créer le répertoire de cache d'etcdutl
+  ansible.builtin.file:
+    path: "{{ etcd_offsite_etcdutl_cache }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Créer le répertoire d'installation d'etcdutl
+  ansible.builtin.file:
+    path: "{{ etcd_offsite_etcdutl_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Télécharger l'archive etcd (etcdutl)
+  ansible.builtin.get_url:
+    url: "{{ etcd_offsite_etcdutl_url }}"
+    dest: "{{ etcd_offsite_etcdutl_cache }}/{{ etcd_offsite_etcdutl_archive }}"
+    checksum: "{{ etcd_offsite_etcdutl_checksum }}"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Extraire etcdutl de l'archive
+  ansible.builtin.unarchive:
+    src: "{{ etcd_offsite_etcdutl_cache }}/{{ etcd_offsite_etcdutl_archive }}"
+    dest: "{{ etcd_offsite_etcdutl_dir }}"
+    remote_src: true
+    extra_opts:
+      - --strip-components=1
+      - --no-same-owner
+    include:
+      - "etcd-v{{ etcd_offsite_etcdutl_version }}-linux-amd64/etcdutl"
+    creates: "{{ etcd_offsite_etcdutl_dir }}/etcdutl"
+
+- name: Installer etcdutl
+  ansible.builtin.copy:
+    src: "{{ etcd_offsite_etcdutl_dir }}/etcdutl"
+    dest: "{{ etcd_offsite_etcdutl_bin }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0755'
+
+# ---------- Configuration rclone ----------
+- name: Créer le répertoire de configuration rclone
+  ansible.builtin.file:
+    path: "{{ etcd_offsite_config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Le fichier contient les identifiants MinIO : jamais dans le dépôt, jamais loggé.
+- name: Configurer le remote rclone MinIO
+  ansible.builtin.template:
+    src: rclone.conf.j2
+    dest: "{{ etcd_offsite_config_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+
+# ---------- Répertoires de travail ----------
+- name: Créer le répertoire des métriques textfile node-exporter
+  ansible.builtin.file:
+    path: "{{ etcd_offsite_textfile_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Créer le répertoire d'état de l'export
+  ansible.builtin.file:
+    path: "{{ etcd_offsite_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Créer le répertoire de cache rclone
+  ansible.builtin.file:
+    path: "{{ etcd_offsite_cache_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+# ---------- Script, service et timer ----------
+- name: Installer le script d'export hors site
+  ansible.builtin.template:
+    src: etcd-offsite-export.sh.j2
+    dest: /usr/local/sbin/etcd-offsite-export
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Installer le service systemd d'export
+  ansible.builtin.template:
+    src: etcd-offsite-export.service.j2
+    dest: /etc/systemd/system/etcd-offsite-export.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Recharger systemd
+
+- name: Installer le timer systemd d'export
+  ansible.builtin.template:
+    src: etcd-offsite-export.timer.j2
+    dest: /etc/systemd/system/etcd-offsite-export.timer
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Recharger systemd
+
+- name: Installer la rotation des logs rclone
+  ansible.builtin.template:
+    src: logrotate-rclone-etcd.j2
+    dest: /etc/logrotate.d/rclone-etcd
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Recharger systemd avant d'activer le timer
+  ansible.builtin.meta: flush_handlers
+
+# Le bucket doit exister avant le premier export. rclone mkdir est idempotent.
+- name: Créer le bucket MinIO dédié si absent
+  ansible.builtin.command:
+    argv:
+      - rclone
+      - --config
+      - "{{ etcd_offsite_config_file }}"
+      - mkdir
+      - "{{ etcd_offsite_remote }}:{{ minio_etcd_bucket }}"
+  changed_when: false
+
+- name: Activer et démarrer le timer d'export
+  ansible.builtin.systemd:
+    name: etcd-offsite-export.timer
+    enabled: true
+    state: started
+    daemon_reload: true

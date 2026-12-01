@@ -1,0 +1,11 @@
+[Unit]
+Description=Export quotidien des snapshots etcd vers MinIO
+
+[Timer]
+OnCalendar={{ etcd_offsite_schedule }}
+RandomizedDelaySec={{ etcd_offsite_random_delay }}
+Persistent=true
+Unit=etcd-offsite-export.service
+
+[Install]
+WantedBy=timers.target
