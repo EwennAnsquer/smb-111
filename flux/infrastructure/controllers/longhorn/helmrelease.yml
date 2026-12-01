@@ -28,7 +28,10 @@ spec:
       deletingConfirmationFlag: true
       removeSnapshotsDuringFilesystemTrim: true
     persistence:
-      # Longhorn ne doit PAS être la classe par défaut : chaque PVC explicite sa
-      # classe (local-path reste le défaut de k3s). Le chart met true par défaut.
+      # Cible : Longhorn seule classe par défaut. Le passage à true est
+      # volontairement différé après l'augmentation des disques (30 → 50 Go) :
+      # la capacité actuelle est trop tendue pour absorber de nouveaux volumes.
+      # En attendant, le VAP pvc-refuse-local-path rejette les PVC local-path ;
+      # tout PVC sans classe doit spécifier storageClassName: longhorn.
       defaultClass: false
       defaultClassReplicaCount: 2
