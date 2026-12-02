@@ -375,7 +375,7 @@ mc version info <alias>/smb-111-terraform-state
 
 Le versioning permet de restaurer une version antérieure du state en cas d'écrasement ou de suppression accidentelle. Le chiffrement côté serveur ne doit être activé que si le backend l'expose : SSE-S3 via `encrypt = true`, ou SSE-KMS via `kms_key_id`. MinIO AIStor Free refuse SSE-S3, auquel cas le state reste protégé par le chiffrement du volume MinIO, une policy strictement privée et le versioning. Le state peut contenir des valeurs sensibles même lorsque les secrets sont fournis par `secrets.enc.tfvars.json` : restreindre les accès au bucket et conserver l'endpoint en HTTPS.
 
-> ⚠️ Le premier plan après l'ajout du checksum et le passage en `raw` remplace les VMs : le fichier Debian est recréé et les disques des workers passent de `qcow2` à `raw`. Ne lancez pas `deploy.sh` avant le rebuild prévu ; le garde-fou bloque l'application par défaut.
+> ⚠️ Le premier plan après le changement d'image Debian remplace le fichier téléchargé (et, selon l'état, les disques) : le fichier est recréé à partir de la nouvelle URL datée. Ne lancez pas `deploy.sh` avant le rebuild prévu ; le garde-fou bloque l'application par défaut.
 
 ### Durcissement Terraform
 
@@ -384,6 +384,16 @@ Le versioning permet de restaurer une version antérieure du state en cas d'écr
 Les VMs sont protégées par `lifecycle { prevent_destroy = true }` dans `terraform/main.tf`. Les disques étant des blocs `disk` imbriqués dans la VM, cette protection couvre aussi les disques : Terraform refuse tout plan qui détruirait ou remplacerait une VM. Elle ne protège pas d'une suppression manuelle dans Proxmox (`qm destroy`) ni d'une perte du state : conserver le versioning et les sauvegardes du bucket.
 
 Pour un `terraform destroy` volontaire (fresh install, rebuild), retirer temporairement le bloc `lifecycle` de `proxmox_virtual_environment_vm.k3s_nodes`, lancer la destruction, puis le restaurer avant commit. Ne jamais laisser la protection désactivée dans `main.tf`.
+
+#### Image Debian datée
+
+L'URL de l'image pointe sur un répertoire daté (`trixie/20261116-2664`) et non sur `latest`. Pour mettre à jour l'image :
+
+1. Choisir un répertoire daté sur <https://cloud.debian.org/images/cloud/trixie/>.
+2. Récupérer le fichier `SHA512SUMS` de ce répertoire et y lire l'empreinte de `debian-13-genericcloud-amd64.qcow2`.
+3. Modifier `url` et `checksum` ensemble dans `terraform/main.tf`.
+
+Une URL `latest` change à chaque build Debian : le checksum épinglé devient faux et le téléchargement échoue volontairement.
 
 #### Datastore des workers
 

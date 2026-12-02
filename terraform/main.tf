@@ -29,12 +29,18 @@ resource "proxmox_download_file" "debian_cloud_image" {
   content_type = "iso"
   datastore_id = "local"
   node_name    = var.proxmox_node_name
-  url          = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
-  file_name    = "debian-13-genericcloud-amd64.img"
+  # Image datée plutôt que "latest" : Debian republie "latest" à chaque build,
+  # ce qui invalide le checksum et fait échouer le téléchargement. Pour mettre
+  # à jour : choisir un répertoire daté sur
+  # https://cloud.debian.org/images/cloud/trixie/, récupérer le SHA512 de
+  # debian-13-genericcloud-amd64.qcow2 dans SHA512SUMS, puis modifier url et
+  # checksum ensemble.
+  url       = "https://cloud.debian.org/images/cloud/trixie/20261116-2664/debian-13-genericcloud-amd64.qcow2"
+  file_name = "debian-13-genericcloud-amd64.img"
 
   # Empreinte officielle publiée dans SHA512SUMS (Debian ne fournit pas de
-  # SHA256SUMS pour ses images cloud). À mettre à jour si Debian republie
-  # l'image "latest", sinon le téléchargement échouera volontairement.
+  # SHA256SUMS pour ses images cloud). Elle doit correspondre exactement à
+  # l'image du répertoire daté ci-dessus.
   checksum           = "37cb32b320820417eb04b335afcf489bfb4cecce4a957190d09cb2bffbe02b56a1cadd62d78c6ead92aa7839d5ea65e4260f994bbb4b54490df59fdf11ee1d97"
   checksum_algorithm = "sha512"
 }
