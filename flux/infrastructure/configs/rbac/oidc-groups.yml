@@ -1,21 +1,226 @@
 ---
 # Droits des groupes lldap transmis par OIDC.
 #
-# Le groupe "admin" reçoit platform-admin. Un ClusterRoleBinding ne sait pas
-# restreindre un rôle aux seules ressources namespaced : ce rôle couvre donc
-# aussi les ressources cluster-scoped.
+# Chaîne d'identité :
+#   id lldap -> preferred_username -> k3s ajoute le préfixe "oidc:"
+#   groupe lldap -> claim "groups" -> k3s ajoute le préfixe "oidc:"
 #
-# DÉCISION ASSUMÉE (tâche 07) : les 5 administrateurs actuels conservent
-# cluster-admin via des sujets nominatifs. Cible à terme : n'en garder qu'un
-# ou deux et laisser les autres sur platform-admin.
+# Le groupe "admin" reçoit platform-admin, un rôle volontairement explicite :
+# aucun wildcard, et aucune ressource cluster-scoped sensible (RBAC, CRD,
+# nodes, PV, webhooks, namespaces en écriture).
+#
+# Les 2 comptes cluster-admin nominatifs sont un accès de secours. Le
+# kubeconfig root des masters (/etc/rancher/k3s/k3s.yaml) reste le recours
+# ultime si l'OIDC ou Authelia est indisponible.
+#
+# platform-admin reste très privilégié (pods dans les namespaces privileged,
+# Secrets namespaced). Voir docs/securite-reseau.md, "Limites assumées".
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: platform-admin
 rules:
-  - apiGroups: ["*"]
-    resources: ["*"]
-    verbs: ["*"]
+  # Namespaces : lecture seule. Leur cycle de vie reste piloté par Git/Flux.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+
+  # Objets namespaced du cœur.
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/status
+      - services
+      - services/status
+      - endpoints
+      - configmaps
+      - secrets
+      - serviceaccounts
+      - persistentvolumeclaims
+      - persistentvolumeclaims/status
+      - limitranges
+      - resourcequotas
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Lecture seule des logs et événements.
+  - apiGroups: [""]
+    resources: ["pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - deployments/scale
+      - deployments/status
+      - statefulsets
+      - statefulsets/scale
+      - statefulsets/status
+      - daemonsets
+      - daemonsets/status
+      - replicasets
+      - replicasets/scale
+      - replicasets/status
+      - controllerrevisions
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["batch"]
+    resources:
+      - jobs
+      - jobs/status
+      - cronjobs
+      - cronjobs/status
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["autoscaling"]
+    resources:
+      - horizontalpodautoscalers
+      - horizontalpodautoscalers/status
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+      - ingresses/status
+      - networkpolicies
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: ["policy"]
+    resources:
+      - poddisruptionbudgets
+      - poddisruptionbudgets/status
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # cert-manager : pas de ClusterIssuer (cluster-scoped).
+  - apiGroups: ["cert-manager.io"]
+    resources:
+      - certificates
+      - certificates/status
+      - certificaterequests
+      - certificaterequests/status
+      - issuers
+      - issuers/status
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["acme.cert-manager.io"]
+    resources:
+      - orders
+      - orders/status
+      - challenges
+      - challenges/status
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Longhorn : toutes ces CR sont namespaced (nodes.longhorn.io n'est pas
+  # le Node Kubernetes).
+  - apiGroups: ["longhorn.io"]
+    resources:
+      - backingimagedatasources
+      - backingimagemanagers
+      - backingimages
+      - backupbackingimages
+      - backups
+      - backuptargets
+      - backupvolumes
+      - enginefrontends
+      - engineimages
+      - engines
+      - instancemanagers
+      - instancemanagerupgradecontrols
+      - instancemanagerupgrades
+      - nodes
+      - orphans
+      - recurringjobs
+      - replicas
+      - settings
+      - shardgroups
+      - shards
+      - sharemanagers
+      - snapshotgroups
+      - snapshots
+      - supportbundles
+      - systembackups
+      - systemrestores
+      - volumeattachments
+      - volumes
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # VictoriaMetrics : CR namespaced.
+  - apiGroups: ["operator.victoriametrics.com"]
+    resources:
+      - vlagents
+      - vlclusters
+      - vldistributed
+      - vlogs
+      - vlsingles
+      - vmagents
+      - vmalertmanagerconfigs
+      - vmalertmanagers
+      - vmalerts
+      - vmanomalies
+      - vmanomalyconfigs
+      - vmauths
+      - vmclusters
+      - vmdistributed
+      - vmnodescrapes
+      - vmpodscrapes
+      - vmprobes
+      - vmrules
+      - vmscrapeconfigs
+      - vmservicescrapes
+      - vmsingles
+      - vmstaticscrapes
+      - vmusers
+      - vtagents
+      - vtclusters
+      - vtsingles
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Traefik : routes et middlewares namespaced. Les CR hub.traefik.io sont
+  # volontairement exclues.
+  - apiGroups: ["traefik.io"]
+    resources:
+      - ingressroutes
+      - ingressroutetcps
+      - ingressrouteudps
+      - middlewares
+      - middlewaretcps
+      - serverstransports
+      - serverstransporttcps
+      - tlsoptions
+      - tlsstores
+      - traefikservices
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Flux : objets namespaced. Les contrôleurs Flux gardent leurs propres
+  # droits ; platform-admin ne peut pas modifier leurs ServiceAccounts.
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["kustomize.toolkit.fluxcd.io"]
+    resources: ["kustomizations"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["source.toolkit.fluxcd.io"]
+    resources:
+      - buckets
+      - externalartifacts
+      - gitrepositories
+      - helmcharts
+      - helmrepositories
+      - ocirepositories
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["notification.toolkit.fluxcd.io"]
+    resources: ["alerts", "providers", "receivers"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 ---
 # Groupe lldap "admin" -> rôle plateforme (et non cluster-admin)
 apiVersion: rbac.authorization.k8s.io/v1
@@ -31,7 +236,10 @@ subjects:
     kind: Group
     name: "oidc:admin"
 ---
-# Cluster-admin conservé pour les 5 comptes d'administration nominatifs.
+# Cluster-admin conservé pour 2 comptes de secours nominatifs.
+# Les autres administrateurs passent par le groupe "admin" et platform-admin.
+# Ne pas ajouter un compte ici sans décision explicite : platform-admin couvre
+# l'administration courante.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -41,33 +249,15 @@ roleRef:
   kind: ClusterRole
   name: cluster-admin
 subjects:
-  # preferred_username OIDC (partie locale de l'e-mail), pas l'id lldap.
+  # preferred_username OIDC (id lldap), pas l'e-mail.
   - apiGroup: rbac.authorization.k8s.io
     kind: User
     name: "oidc:ewennansquer"
   - apiGroup: rbac.authorization.k8s.io
     kind: User
-    name: "oidc:bastiennizan"
-  - apiGroup: rbac.authorization.k8s.io
-    kind: User
-    name: "oidc:luciechartreau"
-  - apiGroup: rbac.authorization.k8s.io
-    kind: User
     name: "oidc:mathieucaudan"
-  - apiGroup: rbac.authorization.k8s.io
-    kind: User
-    name: "oidc:ryangourdon"
 ---
-# Groupe lldap "user" -> lecture seule sur tout le cluster
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: oidc-user
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: view
-subjects:
-  - apiGroup: rbac.authorization.k8s.io
-    kind: Group
-    name: "oidc:user"
+# Le groupe lldap "user" n'a aucun droit Kubernetes.
+# L'ancien binding cluster-wide vers la ClusterRole view a été supprimé :
+# il permettait de lister pods, services, configmaps et nœuds de tout le
+# cluster. Pour un besoin ponctuel, créer un Role/RoleBinding namespace-scoped.

@@ -1,12 +1,108 @@
 # Sécurité réseau et Pod Security Admission
 
 Ce document décrit les profils Pod Security Admission (PSA) des namespaces, les
-flux réseau autorisés entre namespaces et les exceptions assumées. Il sert de
-référence avant toute modification d'une NetworkPolicy.
+flux réseau autorisés entre namespaces, les droits RBAC OIDC et les exceptions
+assumées. Il sert de référence avant toute modification d'une NetworkPolicy ou
+d'un binding RBAC.
 
 Les NetworkPolicies n'ont pas de mode « audit » : un default-deny mal réglé
 coupe immédiatement le trafic. Les changements doivent donc être déployés par
 lots, avec un test de connectivité après chaque lot.
+
+## RBAC et identité OIDC
+
+### Chaîne d'identité
+
+k3s est configuré avec `oidc-username-claim=preferred_username`, les préfixes
+`oidc-username-prefix=oidc:` et `oidc-groups-prefix=oidc:`, et
+`oidc-groups-claim=groups`. Authelia ajoute `preferred_username` et `groups` à
+l'id_token. Le sujet RBAC d'un utilisateur est donc `oidc:<id lldap>` et celui
+d'un groupe `oidc:<groupe lldap>`. L'e-mail n'est jamais utilisé comme sujet.
+
+### Correspondance lldap ↔ RBAC
+
+| `id` lldap | Sujet RBAC | Groupes lldap | Droit Kubernetes |
+|---|---|---|---|
+| `ewennansquer` | `oidc:ewennansquer` | `admin`, `lldap_admin` | `cluster-admin` (secours) |
+| `mathieucaudan` | `oidc:mathieucaudan` | `admin`, `lldap_admin` | `cluster-admin` (secours) |
+| `bastiennizan` | `oidc:bastiennizan` | `admin`, `lldap_admin` | `platform-admin` via `oidc:admin` |
+| `luciechartreau` | `oidc:luciechartreau` | `admin`, `lldap_admin` | `platform-admin` via `oidc:admin` |
+| `ryangourdon` | `oidc:ryangourdon` | `admin`, `lldap_admin` | `platform-admin` via `oidc:admin` |
+| `geraldcaudan` | `oidc:geraldcaudan` | `user` | aucun |
+| `manoncaudan` | `oidc:manoncaudan` | `user` | aucun |
+| `authelia` | `oidc:authelia` | `lldap_strict_readonly` | aucun (compte de service LDAP) |
+
+`lldap_admin` est un groupe interne lldap ; il n'a pas de binding Kubernetes.
+Le groupe `user` n'a plus de droit Kubernetes : l'ancien binding cluster-wide
+vers la ClusterRole `view` a été supprimé.
+
+### Rôles
+
+- **`cluster-admin`** : réservé à 2 comptes nominatifs de secours. Le
+  kubeconfig root des masters (`/etc/rancher/k3s/k3s.yaml`) reste le recours
+  ultime si Authelia ou l'OIDC est indisponible.
+- **`platform-admin`** : accordé au groupe `oidc:admin`. Les règles sont
+  explicites, sans wildcard. Elles excluent les ressources cluster-scoped
+  sensibles : RBAC (`clusterroles`, `clusterrolebindings`, `roles`,
+  `rolebindings`), CRD, `nodes`, `persistentvolumes`, webhooks et politiques
+  d'admission, `clusterissuers`, `storageclasses`, `ingressclasses`, ainsi que
+  la création et la suppression de namespaces. Les namespaces sont en lecture
+  seule ; leur cycle de vie reste piloté par Git/Flux. Les nœuds et PV ne sont
+  plus visibles via ce rôle : utiliser la supervision ou un compte de secours.
+- **`oidc:user`** : aucun droit. Pour un besoin ponctuel, créer un
+  Role/RoleBinding namespace-scoped, par exemple dans `quinzo`, sans
+  `configmaps`, `secrets` ni `nodes`.
+
+### Renommer un compte lldap
+
+`preferred_username` est dérivé de l'`id` lldap. Renommer cet `id` change le
+sujet RBAC et casse donc les droits. Procédure : créer un nouvel `id`, l'ajouter
+aux groupes, mettre à jour `rbac/oidc-groups.yml` dans le même commit, vérifier
+la matrice d'accès, puis supprimer l'ancien compte. Ne jamais compter sur
+l'e-mail pour l'identité Kubernetes.
+
+### Limites assumées
+
+`platform-admin` reste puissant : il peut créer des pods dans les namespaces
+`privileged` (`kube-system`, `longhorn-system`, `tailscale-system`) et lire les
+Secrets namespaced. Une isolation réelle demanderait des RoleBindings par
+namespace et une politique d'admission, hors périmètre de la tâche 11.
+
+Vérification :
+
+```bash
+kubectl kustomize flux/infrastructure/configs >/dev/null
+
+kubectl get clusterrole platform-admin -o yaml
+kubectl get clusterrolebinding oidc-platform-admin oidc-cluster-admin -o yaml
+
+kubectl get clusterrolebinding oidc-user
+# Attendu : NotFound
+
+kubectl get clusterrolebinding oidc-cluster-admin \
+  -o jsonpath='{range .subjects[*]}{.name}{"\n"}{end}'
+# Attendu : oidc:ewennansquer et oidc:mathieucaudan
+
+for q in \
+  "create deployments.apps -n quinzo" \
+  "get pods -n monitoring-system" \
+  "create certificates.cert-manager.io -n quinzo" \
+  "get namespaces" \
+  "get pods/log -n quinzo" \
+  "create clusterroles.rbac.authorization.k8s.io" \
+  "create clusterrolebindings.rbac.authorization.k8s.io" \
+  "create customresourcedefinitions.apiextensions.k8s.io" \
+  "create mutatingwebhookconfigurations.admissionregistration.k8s.io" \
+  "delete nodes" \
+  "delete persistentvolumes" \
+  "delete namespaces" \
+  "create clusterissuers.cert-manager.io" \
+  "create storageclasses.storage.k8s.io"; do
+  printf '%-70s ' "$q"
+  kubectl auth can-i $q --as=oidc:rbac-test --as-group=oidc:admin
+done
+# Attendu : yes pour les 5 premiers, no pour les suivants.
+```
 
 ## Pod Security Admission
 
