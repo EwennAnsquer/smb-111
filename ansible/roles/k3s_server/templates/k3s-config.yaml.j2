@@ -4,6 +4,10 @@ write-kubeconfig-mode: "0600"
 # Résolveur système réel : évite que kubelet et CoreDNS héritent du stub
 # systemd-resolved 127.0.0.53 (k3s bascule alors sur 8.8.8.8, injoignable).
 resolv-conf: /run/systemd/resolve/resolv.conf
+# Secrets chiffrés au repos. Sur un cluster existant, l'activation suit la
+# procédure ordonnée de docs/sauvegardes-restauration.md : un simple
+# redémarrage laisserait les Secrets existants en clair dans etcd.
+secrets-encryption: {{ k3s_server_secrets_encryption | lower }}
 etcd-expose-metrics: {{ k3s_server_etcd_expose_metrics | lower }}
 # Snapshots etcd planifiés (chaque master sauvegarde son propre etcd).
 etcd-snapshot-schedule-cron: "{{ k3s_server_etcd_snapshot_schedule_cron }}"

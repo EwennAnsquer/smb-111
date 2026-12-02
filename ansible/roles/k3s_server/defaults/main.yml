@@ -3,6 +3,13 @@ k3s_server_disabled_components:
   - traefik
 k3s_server_etcd_expose_metrics: true
 
+# Chiffrement des Secrets au repos (AES-CBC). La clé générée par K3s
+# (/var/lib/rancher/k3s/server/cred/encryption-config.json) est indispensable
+# pour relire etcd et les snapshots (voir docs/sauvegardes-restauration.md).
+# Sur un cluster existant, l'activation suit la procédure ordonnée documentée :
+# un simple redémarrage laisserait les Secrets existants en clair.
+k3s_server_secrets_encryption: true
+
 # Snapshots etcd (masters) : quotidiens à 03:00, 14 conservés (~2 semaines).
 k3s_server_etcd_snapshot_schedule_cron: "0 3 * * *"
 k3s_server_etcd_snapshot_retention: 14

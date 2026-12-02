@@ -11,6 +11,7 @@ non testée n'est pas une sauvegarde : le test trimestriel est obligatoire.
 | Volumes Longhorn (lldap, Authelia, Grafana, VictoriaMetrics, Alertmanager, Loki, Redis Quinzo) | RecurringJob `daily-backup` (groupe `default`) | Tous les jours à 02:00 | 14 backups par volume (~2 semaines) | Cible S3 `s3://smb-111@us-east-1/` (MinIO), secret `minio-backup-secret` |
 | etcd | `etcd-snapshot-schedule-cron` de K3s | Tous les jours à 03:00 | 14 snapshots par master | `/var/backups/k3s-etcd` sur chaque master |
 | Snapshots etcd hors site | `rclone` via `etcd-offsite-export.timer` (rôle Ansible `etcd_offsite`) | Tous les jours à 03:30 | 30 jours (`rclone delete --min-age`) | Bucket MinIO `smb-111-etcd`, préfixe `etcd/<master>/` |
+| Clé de chiffrement des Secrets K3s (`encryption-config.json`, `encryption-state.json`) | Copie scellée avec le jeton etcd | À l'activation et à chaque rotation | — | Coffre hors ligne (jamais MinIO, jamais Git) |
 | Secrets générés (`authelia-oidc`, `sops-age`) | `secrets-backup.timer` (rôle Ansible `secrets_backup`) : archive chiffrée age escrow | Tous les jours à 03:45 | 90 jours | Bucket MinIO `smb-111-secrets`, préfixe `k8s/` |
 | Clé age de secours (escrow) | Copie manuelle scellée, hors ligne | À chaque rotation | — | Coffre séparé, deux lieux physiques |
 
@@ -110,6 +111,158 @@ dans `/var/backups/k3s-etcd` avant la restauration :
 sudo rclone --config /etc/rclone/rclone.conf copyto \
   minio:smb-111-etcd/etcd/<master>/<snapshot> \
   /var/backups/k3s-etcd/<snapshot>
+```
+
+## Chiffrement des secrets K3s
+
+K3s chiffre les Secrets au repos avec AES-CBC (`secrets-encryption: true`) :
+la clé est générée au premier démarrage et stockée dans
+`/var/lib/rancher/k3s/server/cred/encryption-config.json`. L'état de rotation
+(stage courant) est dans `encryption-state.json`. Sans ces fichiers, un snapshot
+etcd contenant des Secrets chiffrés est inutilisable.
+
+La clé est locale à chaque master et synchronisée par le datastore : après un
+redémarrage, `k3s secrets-encrypt status` doit afficher `All hashes match` sur
+les trois serveurs.
+
+> ⚠️ La clé ne doit **jamais** être déposée dans le bucket `smb-111-etcd` : un
+> snapshot chiffré et sa clé dans le même bucket annulent la protection. Elle
+> est conservée dans le coffre hors ligne, comme la clé age escrow.
+
+### Sauvegarde de la clé
+
+À faire à l'activation, après chaque rotation et avant toute restauration :
+
+1. copier le jeton, la clé et l'état de rotation dans un répertoire `0700` :
+
+   ```bash
+   sudo install -d -m 0700 /root/k3s-encryption-backup-<date>
+   sudo install -m 0600 /var/lib/rancher/k3s/server/token \
+     /root/k3s-encryption-backup-<date>/token
+   sudo install -m 0600 /var/lib/rancher/k3s/server/cred/encryption-config.json \
+     /root/k3s-encryption-backup-<date>/encryption-config.json
+   sudo install -m 0600 /var/lib/rancher/k3s/server/cred/encryption-state.json \
+     /root/k3s-encryption-backup-<date>/encryption-state.json
+   sudo sha256sum /root/k3s-encryption-backup-<date>/* \
+     | sudo tee /root/k3s-encryption-backup-<date>/sha256
+   ```
+
+2. comparer l'empreinte de `encryption-config.json` sur les autres masters
+   (elle doit être identique) ;
+3. copier le répertoire dans le coffre hors ligne (par exemple `scp` vers le
+   poste opérateur, puis support scellé), en notant la date, le nom du snapshot
+   etcd associé et l'empreinte ;
+4. supprimer la copie temporaire du master.
+
+Conserver **l'ancienne clé** lors d'une rotation tant que les snapshots qu'elle
+protège existent (14 snapshots locaux, 30 jours hors site) : un snapshot
+antérieur à la rotation ne se relit qu'avec la clé de l'époque.
+
+### Activation sur un cluster existant
+
+Un simple redémarrage avec le flag ne chiffre que les nouveaux Secrets : les
+Secrets existants restent en clair dans etcd et dans les snapshots. Suivre la
+procédure HA de K3s, dans une fenêtre planifiée, après stabilisation d'un
+incident :
+
+1. vérifier que le chiffrement est désactivé sur les trois masters :
+
+   ```bash
+   sudo k3s secrets-encrypt status
+   # Encryption Status: Disabled, no configuration file found
+   ```
+
+2. créer un snapshot etcd de sécurité et l'exporter hors site ;
+3. sauvegarder le jeton etcd (aucune clé active à ce stade) ;
+4. sur le premier master uniquement : `sudo k3s secrets-encrypt enable` ;
+5. redémarrer les serveurs un par un (S1, puis S2, S3) avec le flag
+   `secrets-encryption: true`, en vérifiant `/healthz` et `/healthz/etcd` entre
+   chaque redémarrage. L'application du rôle
+   (`ansible-playbook -i ansible/inventory.ini ansible/playbook.yml --tags k3s_server`)
+   suffit : le play des masters est en `serial: 1` ;
+6. vérifier le stage `start` et l'alignement des hashes (le chiffrement n'est
+   pas encore actif, les Secrets existants ne sont pas réchiffrés) :
+
+   ```bash
+   sudo k3s secrets-encrypt status
+   # Encryption Status: Disabled
+   # Current Rotation Stage: start
+   # Server Encryption Hashes: All hashes match
+   ```
+
+7. sur le premier master : `sudo k3s secrets-encrypt rotate-keys`, puis attendre
+   `reencrypt_finished` (K3s réchiffre environ 5 Secrets par seconde ; suivre
+   `sudo journalctl -u k3s -f`) ;
+8. redémarrer S1, puis S2 et S3, un par un ;
+9. vérifier `Enabled`, `reencrypt_finished` et `All hashes match` sur les trois
+   serveurs, puis sauvegarder la nouvelle clé (première sauvegarde : voir
+   « Sauvegarde de la clé »).
+
+Les passages suivants du rôle sont idempotents : le flag est déjà présent dans
+`/etc/rancher/k3s/config.yaml`.
+
+### Rotation de la clé
+
+Procédure HA (S1 = premier master) :
+
+1. snapshot etcd de sécurité (`sudo k3s etcd-snapshot save --name pre-rotate-<date>`)
+   et export hors site ;
+2. copier la clé **active** dans le coffre avant rotation : elle reste
+   nécessaire pour relire les snapshots antérieurs ;
+3. `sudo k3s secrets-encrypt rotate-keys` sur S1 ;
+4. attendre `reencrypt_finished` dans `sudo k3s secrets-encrypt status` ;
+5. redémarrer S1, puis S2 et S3, un par un ;
+6. vérifier `All hashes match`, puis sauvegarder la nouvelle clé.
+
+Ne jamais interrompre une rotation : un état de stage incohérent entre serveurs
+(`hash does not match`) se corrige en redémarrant les serveurs dans l'ordre, pas
+en relançant la commande.
+
+### Restauration
+
+L'ordre est impératif : **snapshot, puis clé, puis démarrage**.
+
+1. restaurer le snapshot (`--cluster-reset`, voir « Restauration complète ») ;
+2. sur le master restauré, après le `--cluster-reset` et avant le premier
+   `systemctl start k3s`, déposer le jeton et la clé issus de la **même**
+   sauvegarde (les autres masters la récupèrent du datastore) :
+
+   ```bash
+   sudo install -d -m 0700 /var/lib/rancher/k3s/server/cred
+   sudo install -m 0600 /root/backup/token /var/lib/rancher/k3s/server/token
+   sudo install -m 0600 /root/backup/encryption-config.json \
+     /var/lib/rancher/k3s/server/cred/encryption-config.json
+   sudo install -m 0600 /root/backup/encryption-state.json \
+     /var/lib/rancher/k3s/server/cred/encryption-state.json
+   ```
+
+3. démarrer K3s et vérifier (`k3s secrets-encrypt status`, lecture d'un Secret
+   connu, `kubectl get --raw /healthz/etcd`) ;
+4. si la clé est perdue, les Secrets chiffrés sont illisibles : il faut les
+   recréer (dont `authelia-oidc` et `sops-age`, voir les sections dédiées). Les
+   Secrets restés en clair dans un snapshot antérieur au chiffrement restent
+   lisibles, puis sont chiffrés à la rotation suivante.
+
+Le test complet se fait sur un cluster jetable, avec la clé réellement
+sauvegardée (jamais une clé régénérée), et se consigne dans le journal.
+
+### Contrôles
+
+```bash
+# Statut sur chaque master
+sudo k3s secrets-encrypt status
+
+# Preuve de chiffrement au repos : Secret canary, snapshot, recherche du clair
+canary="canary-$(date +%s)-$RANDOM"
+encoded=$(printf %s "$canary" | base64 -w0)
+sudo k3s kubectl create secret generic encryption-canary -n default \
+  --from-literal=canary="$canary"
+sudo k3s etcd-snapshot save --name verify-secrets-encryption
+snap=$(ls -1t /var/backups/k3s-etcd/*verify-secrets-encryption* | head -1)
+sudo grep -a -c 'k8s:enc:aescbc:v1:' "$snap"   # > 0 attendu
+sudo grep -a -F -c "$canary" "$snap" || true   # 0 attendu (stockage protobuf)
+sudo grep -a -F -c "$encoded" "$snap" || true  # 0 attendu (stockage JSON)
+sudo k3s kubectl delete secret encryption-canary -n default
 ```
 
 ## Secrets non versionnés
@@ -455,12 +608,15 @@ snapshot non vérifié.
 - sauvegarder `/var/lib/rancher/k3s/server/token` : il dérive la clé qui chiffre
   les données sensibles du snapshot et est **obligatoire** pour restaurer sur un
   nouvel hôte ;
-- si le chiffrement des secrets est activé (`secrets-encryption: true`),
-  sauvegarder aussi `/var/lib/rancher/k3s/server/cred/encryption-config.json` et
-  `/var/lib/rancher/k3s/server/cred/encryption-state.json`. Vérifier avec
-  `sudo k3s secrets-encrypt status` ;
-- sur le cluster actuel, le chiffrement des secrets n'est pas activé : le
-  contrôle doit néanmoins être refait après tout changement de configuration.
+- sauvegarder `/var/lib/rancher/k3s/server/cred/encryption-config.json` et
+  `/var/lib/rancher/k3s/server/cred/encryption-state.json` : le cluster chiffre
+  les Secrets au repos (`secrets-encryption: true`, voir « Chiffrement des
+  secrets K3s »). Sans cette clé, les Secrets du snapshot sont illisibles ;
+  vérifier avec `sudo k3s secrets-encrypt status` ;
+- restaurer le jeton et la clé sur le master restauré **après le
+  `--cluster-reset` et avant `systemctl start k3s`** ; les autres masters
+  récupèrent la configuration en rejoignant le datastore (voir l'ordre exact
+  dans « Chiffrement des secrets K3s »).
 
 ### Restauration complète (cluster jetable)
 
@@ -503,7 +659,7 @@ kubectl get --raw /healthz
 kubectl get --raw /healthz/etcd
 kubectl get nodes
 kubectl -n longhorn-system get pods
-sudo k3s secrets-encrypt status   # si le chiffrement est activé
+sudo k3s secrets-encrypt status   # Enabled + All hashes match
 ```
 
 Consigner le test dans le journal ci-dessous.
@@ -519,3 +675,5 @@ Consigner chaque test (date, environnement, volume/snapshot, résultat) :
 | | Secrets | `authelia-oidc` (namespace de test) | | |
 | | Secrets | `sops-age` | | |
 | | Secrets | Déchiffrement archive avec clé escrow | | |
+| | Secrets | Chiffrement au repos (Secret canary) | | |
+| | etcd | Restauration avec la clé `encryption-config.json` | | |
