@@ -113,6 +113,17 @@ ssh-keygen -t ed25519 -C "admin-smb111"
 - Copiez le contenu de votre clé publique (`cat ~/.ssh/id_ed25519.pub`).
 - Sur l'interface Proxmox VE, rendez-vous dans **Datacenter** -> **Users** -> sélectionnez votre utilisateur -> **Edit** -> collez votre clé dans le champ **SSH Public Key**.
 
+### 3. Variables SSH utilisées par Terraform
+
+Terraform n'embarque aucun secret SSH : les deux variables ci-dessous sont des chemins locaux, surchargeables dans `terraform/terraform.tfvars.json` ou via `TF_VAR_*`.
+
+| Variable | Défaut | Usage |
+|---|---|---|
+| `ssh_private_key_path` | `~/.ssh/smb-111` | Clé privée du provider Proxmox (`ssh.private_key`) et chemin `ansible_ssh_private_key_file` écrit dans `ansible/inventory.ini`. |
+| `ssh_public_key_path` | `~/.ssh/smb-111.pub` | Clé publique injectée par cloud-init dans le compte `debian` des VMs. |
+
+La clé publique doit correspondre à la clé privée et être autorisée sur l'environnement Proxmox. Les exemples ci-dessus utilisent `id_ed25519` : si vous conservez ce nom, renseignez les deux variables ; sinon, adaptez les chemins vers `~/.ssh/smb-111` et `~/.ssh/smb-111.pub`.
+
 ---
 
 ## 🎟️ ÉTAPE 3 : Token API Proxmox
@@ -352,7 +363,31 @@ terraform state list
 
 Le state local n'est supprimé qu'après vérification. Les applications utilisent `-lock-timeout=5m` pour attendre un verrou concurrent. `deploy.sh` refuse désormais un plan qui supprime des ressources, sauf avec `ALLOW_DESTRUCTIVE_PLAN=1`.
 
+#### Protection du bucket
+
+Le bucket doit rester privé et versionné. Ces opérations se font hors Terraform, avec un alias `mc` configuré (ne jamais coller d'identifiants dans le dépôt) :
+
+```bash
+mc version enable <alias>/smb-111-terraform-state
+mc anonymous set none <alias>/smb-111-terraform-state
+mc version info <alias>/smb-111-terraform-state
+```
+
+Le versioning permet de restaurer une version antérieure du state en cas d'écrasement ou de suppression accidentelle. Le chiffrement côté serveur ne doit être activé que si le backend l'expose : SSE-S3 via `encrypt = true`, ou SSE-KMS via `kms_key_id`. MinIO AIStor Free refuse SSE-S3, auquel cas le state reste protégé par le chiffrement du volume MinIO, une policy strictement privée et le versioning. Le state peut contenir des valeurs sensibles même lorsque les secrets sont fournis par `secrets.enc.tfvars.json` : restreindre les accès au bucket et conserver l'endpoint en HTTPS.
+
 > ⚠️ Le premier plan après l'ajout du checksum et le passage en `raw` remplace les VMs : le fichier Debian est recréé et les disques des workers passent de `qcow2` à `raw`. Ne lancez pas `deploy.sh` avant le rebuild prévu ; le garde-fou bloque l'application par défaut.
+
+### Durcissement Terraform
+
+#### Protection contre la destruction
+
+Les VMs sont protégées par `lifecycle { prevent_destroy = true }` dans `terraform/main.tf`. Les disques étant des blocs `disk` imbriqués dans la VM, cette protection couvre aussi les disques : Terraform refuse tout plan qui détruirait ou remplacerait une VM. Elle ne protège pas d'une suppression manuelle dans Proxmox (`qm destroy`) ni d'une perte du state : conserver le versioning et les sauvegardes du bucket.
+
+Pour un `terraform destroy` volontaire (fresh install, rebuild), retirer temporairement le bloc `lifecycle` de `proxmox_virtual_environment_vm.k3s_nodes`, lancer la destruction, puis le restaurer avant commit. Ne jamais laisser la protection désactivée dans `main.tf`.
+
+#### Datastore des workers
+
+Les workers utilisent encore `nfs-smb-111` (contrainte de capacité). Un bloc `check` dans `terraform/main.tf` avertit à chaque plan sans bloquer, car Longhorn écrit ses réplicas dans `/var/lib/longhorn` : le stockage distribué dépend alors du NFS, avec une latence supplémentaire. À migrer vers `local-lvm` lors d'un rebuild si le stockage local le permet.
 
 ### Stockage et dimensionnement
 
@@ -369,7 +404,7 @@ chmod +x deploy.sh
 
 `FRESH_INSTALL=1` prépare un nouveau bootstrap Flux : le script supprime `flux/clusters/prod/gotk-*.yaml`, commit et pousse la suppression, puis Ansible réinstalle Flux. Une confirmation interactive est demandée ; `ASSUME_YES=1` la désactive (usage non interactif uniquement).
 
-Ce mode **ne détruit pas le cluster** : il ne supprime ni les VMs, ni les volumes Longhorn, ni les données. Pour repartir réellement de zéro, détruisez d'abord l'infrastructure, puis lancez le déploiement :
+Ce mode **ne détruit pas le cluster** : il ne supprime ni les VMs, ni les volumes Longhorn, ni les données. Pour repartir réellement de zéro, désactivez d'abord temporairement `prevent_destroy` (voir « Protection contre la destruction »), détruisez l'infrastructure, puis lancez le déploiement :
 
 ```bash
 SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.txt \
@@ -381,7 +416,7 @@ rm -f /tmp/secrets.tfvars.json
 FRESH_INSTALL=1 ./deploy.sh
 ```
 
-> ⚠️ **Attention** : `terraform destroy` supprime les VMs et donc les volumes Longhorn et les données qu'ils contiennent (Loki, Grafana, base SQLite d'Authelia…). À n'utiliser que si vous acceptez de tout perdre.
+> ⚠️ **Attention** : `terraform destroy` supprime les VMs et donc les volumes Longhorn et les données qu'ils contiennent (Loki, Grafana, base SQLite d'Authelia…). À n'utiliser que si vous acceptez de tout perdre. Restaurez `prevent_destroy` dans `main.tf` juste après la destruction.
 
 Le script vérifie aussi que Flux n'est plus actif sur le cluster avant de retirer les `gotk-*` ; sinon il s'arrête pour éviter que Flux ne supprime ses propres manifests. `FRESH_CLUSTER=1` reste accepté comme alias déprécié de `FRESH_INSTALL`.
 

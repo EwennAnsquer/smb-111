@@ -8,13 +8,15 @@ variable "proxmox_api_token" {
 }
 
 variable "ssh_private_key_path" {
-  type    = string
-  default = "~/.ssh/smb-111"
+  description = "Clé privée SSH utilisée par le provider Proxmox et l'inventaire Ansible (chemin local, non secret)"
+  type        = string
+  default     = "~/.ssh/smb-111"
 }
 
 variable "ssh_public_key_path" {
-  type    = string
-  default = "~/.ssh/smb-111.pub"
+  description = "Clé publique SSH injectée par cloud-init dans le compte debian des VMs (chemin local, non secret)"
+  type        = string
+  default     = "~/.ssh/smb-111.pub"
 }
 
 variable "masters" {

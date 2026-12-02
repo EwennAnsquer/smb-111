@@ -24,10 +24,21 @@ skip_region_validation      = true
 skip_requesting_account_id  = true
 skip_s3_checksum            = true
 
-# Chiffrement côté serveur : laisser false si le backend ne propose pas SSE-S3
-# (MinIO AIStor Free tier refuse SSE-S3). Le state reste protégé par les
-# permissions du bucket et le versioning.
+# Chiffrement côté serveur : activer uniquement si le backend propose SSE-S3
+# (`encrypt = true`) ou SSE-KMS (`kms_key_id`). MinIO AIStor Free tier refuse
+# SSE-S3. Sinon, laisser désactivé et s'appuyer sur le chiffrement du volume
+# MinIO, une policy strictement privée et le versioning (voir README, section
+# « Backend Terraform distant »).
 # encrypt = true
+
+# Protection du bucket (à appliquer une seule fois, hors Terraform, avec un
+# alias mc configuré) :
+#   mc version enable <alias>/smb-111-terraform-state
+#   mc anonymous set none <alias>/smb-111-terraform-state
+#   mc version info <alias>/smb-111-terraform-state
+# Le versioning permet de restaurer un state antérieur en cas de suppression
+# ou d'écrasement accidentel. Ne jamais versionner d'identifiants : utiliser
+# les variables d'environnement AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
 
 # Alternative PostgreSQL (non utilisée par défaut) :
 # terraform {

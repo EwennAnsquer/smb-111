@@ -5,7 +5,10 @@ terraform {
   # et les options propres au fournisseur sont fournis par backend.hcl
   # (non versionné, voir backend.hcl.example). Les identifiants passent par
   # les variables d'environnement AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
-  # Le verrouillage natif S3 évite une table DynamoDB (Terraform >= 1.10).
+  # Le chiffrement côté serveur et le versioning du bucket sont documentés
+  # dans backend.hcl.example et le README (section « Backend Terraform
+  # distant »). Le verrouillage natif S3 évite une table DynamoDB (Terraform
+  # >= 1.10).
   backend "s3" {
     key          = "smb-111/terraform.tfstate"
     region       = "us-east-1"

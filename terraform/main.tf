@@ -14,6 +14,17 @@ locals {
   )
 }
 
+# Avertissement non bloquant : les workers sont encore sur un datastore NFS
+# faute de capacité locale. Longhorn écrit ses réplicas dans /var/lib/longhorn,
+# ce qui ajoute la latence NFS et rend le stockage distribué dépendant du
+# serveur NFS. À migrer vers local-lvm lors d'un rebuild si possible.
+check "worker_datastore_non_nfs" {
+  assert {
+    condition     = !can(regex("(?i)nfs", var.worker_datastore))
+    error_message = "Datastore workers NFS détecté (${var.worker_datastore}) : Longhorn écrit dans /var/lib/longhorn, ce qui ajoute latence et dépendance NFS. Prévoir local-lvm lors d'un rebuild."
+  }
+}
+
 resource "proxmox_download_file" "debian_cloud_image" {
   content_type = "iso"
   datastore_id = "local"
@@ -33,6 +44,14 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes" {
   name      = each.key
   node_name = var.proxmox_node_name
   vm_id     = each.value.id
+
+  # Empêche la destruction ou le remplacement accidentel des VMs. Les disques
+  # sont des blocs "disk" imbriqués : cette protection les couvre aussi. Pour
+  # un destroy volontaire (fresh install, rebuild), retirer temporairement ce
+  # bloc, puis le restaurer avant commit (voir README).
+  lifecycle {
+    prevent_destroy = true
+  }
 
   cpu {
     cores = each.value.cores
