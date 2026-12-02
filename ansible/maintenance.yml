@@ -2,16 +2,62 @@
 # Provisionne aussi les clés d'hôte SSH (host_key_checking strict).
 - import_playbook: preflight.yml  # noqa: name[play]
 
+# Contrôle global avant la fenêtre : un nœud peut déjà attendre un redémarrage
+# (unattended-upgrades, noyau installé hors fenêtre). Il sera redémarré pendant
+# le rolling, mais l'opérateur doit le savoir avant de commencer.
+- name: Contrôle des redémarrages requis avant la fenêtre
+  hosts: masters:workers
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Vérifier la présence de /var/run/reboot-required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: maintenance_reboot_before
+
+    - name: Lire les paquets demandant un redémarrage
+      ansible.builtin.command:
+        cmd: cat /var/run/reboot-required.pkgs
+      register: maintenance_reboot_pkgs_before
+      changed_when: false
+      failed_when: false
+      when: maintenance_reboot_before.stat.exists
+
+    - name: Signaler les nœuds nécessitant déjà un redémarrage
+      ansible.builtin.debug:
+        msg: >-
+          Redémarrage déjà requis sur {{ inventory_hostname }}
+          ({{ maintenance_reboot_pkgs_before.stdout_lines | default([]) | join(', ') }}).
+      when: maintenance_reboot_before.stat.exists
+
 - name: Mises à jour OS en rolling (un nœud à la fois)
   hosts: masters:workers
   become: true
   serial: 1
+  any_errors_fatal: true
   tasks:
-    - name: Mettre à jour les paquets
+    # `safe` correspond à `apt-get upgrade` : jamais de suppression de paquets
+    # ni de résolution risquée. `dist` est proscrit car il peut retirer des
+    # paquets requis par k3s ou Longhorn. Le nettoyage des dépendances
+    # orphelines est désactivé par défaut (apt_autoremove) et ne purge jamais
+    # les fichiers de configuration.
+    - name: Mettre à jour les paquets sans suppression
       ansible.builtin.apt:
         update_cache: true
-        upgrade: dist
-        autoremove: true
+        upgrade: safe
+        autoremove: "{{ apt_autoremove | default(false) | bool }}"
+        autoremove_purge: false
+        lock_timeout: 120
+      register: maintenance_apt_result
+      retries: 3
+      delay: 10
+      until: maintenance_apt_result is succeeded
+
+    - name: Vérifier si un redémarrage est requis (fichier)
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: maintenance_reboot_after
 
     - name: Un nouveau noyau est-il installé ?
       ansible.builtin.shell: |
@@ -24,7 +70,9 @@
       changed_when: false
 
     - name: Redémarrage propre du nœud
-      when: reboot_needed.stdout == 'yes'
+      when: >-
+        maintenance_reboot_after.stat.exists
+        or reboot_needed.stdout == 'yes'
       block:
         - name: Drain du nœud
           ansible.builtin.command: >
@@ -68,3 +116,25 @@
           retries: 40
           delay: 15
           changed_when: false
+
+# Contrôle global après la fenêtre : si un paquet a recréé le fichier après le
+# redémarrage, la fenêtre est considérée comme incomplète.
+- name: Contrôle des redémarrages requis après la fenêtre
+  hosts: masters:workers
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Vérifier qu'aucun redémarrage ne reste requis
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: maintenance_reboot_final
+
+    - name: Échouer si un redémarrage reste requis
+      ansible.builtin.assert:
+        that:
+          - not maintenance_reboot_final.stat.exists
+        fail_msg: >-
+          Redémarrage encore requis sur {{ inventory_hostname }} :
+          consulter /var/run/reboot-required.pkgs et relancer maintenance.yml.
+        success_msg: "Aucun redémarrage requis sur {{ inventory_hostname }}."
+        quiet: true

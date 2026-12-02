@@ -9,11 +9,15 @@
 # ensuite gérés par unattended-upgrades (rôle hardening). Aucun redémarrage
 # automatique : un nouveau noyau reste inactif jusqu'au prochain passage de
 # maintenance.yml (drain, reboot, uncordon, un nœud à la fois).
+#
+# Le nettoyage des dépendances orphelines est désactivé par défaut
+# (apt_autoremove) et ne purge jamais les fichiers de configuration.
 - name: Mettre à jour les paquets
   ansible.builtin.apt:
     update_cache: true
     upgrade: safe
-    autoremove: true
+    autoremove: "{{ apt_autoremove | default(false) | bool }}"
+    autoremove_purge: false
     lock_timeout: 120
   register: common_apt_result
   retries: 3

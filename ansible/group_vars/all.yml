@@ -29,6 +29,12 @@ vip_interface: "eth0"
 # RAM/disque des workers et ajout des tolerations.
 k3s_upgrade_drain_masters: true
 
+# --- Maintenance OS ---
+# Nettoyage des dépendances orphelines : désactivé par défaut pour qu'une
+# fenêtre de maintenance ne retire jamais de paquet. Activer explicitement
+# avec `-e apt_autoremove=true` après vérification de l'espace disque.
+apt_autoremove: false
+
 # --- Kubeconfig local ---
 local_kubeconfig: "{{ lookup('env', 'HOME') }}/.kube/config-k3s"
 

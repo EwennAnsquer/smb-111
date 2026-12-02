@@ -4,17 +4,31 @@
 # Modèle TOFU (Trust On First Use) : les clés sont relevées avec ssh-keyscan
 # au premier contact, sur le réseau d'administration. ansible.cfg active
 # ensuite la vérification stricte (host_key_checking = True) pour tous les
-# playbooks. Pour un niveau de sécurité supérieur, comparer les empreintes
-# affichées par `ssh-keygen -lf` avec celles des VMs avant le premier contact.
+# playbooks. Les entrées obsolètes sont supprimées avant chaque scan : une VM
+# recréée avec la même IP ne provoque donc plus de
+# « REMOTE HOST IDENTIFICATION HAS CHANGED ».
+#
+# La suppression avant scan fait confiance à la clé présentée au premier
+# contact. Après la recréation d'une VM, comparer l'empreinte affichée avec
+# celle lue sur la console Proxmox avant de lancer ce playbook (voir
+# docs/operations-ansible.md).
 - name: Vérifier la disponibilité de SSH sur les VMs
   hosts: k3s_cluster
   gather_facts: false
   connection: local
+  vars:
+    # Surchargeable avec -e pour tester sur un known_hosts temporaire.
+    preflight_known_hosts: "{{ lookup('env', 'HOME') }}/.ssh/known_hosts"
+    preflight_ssh_port: "{{ ansible_port | default(22) | int }}"
+    # OpenSSH stocke les ports non standard sous la forme [adresse]:port.
+    preflight_known_host_name: >-
+      {{ ansible_host if preflight_ssh_port == 22
+         else '[' ~ ansible_host ~ ']:' ~ preflight_ssh_port }}
   tasks:
     - name: "Attendre SSH sur {{ ansible_host }}"
       ansible.builtin.wait_for:
         host: "{{ ansible_host }}"
-        port: 22
+        port: "{{ preflight_ssh_port }}"
         timeout: "{{ ssh_wait_timeout | default(300) }}"
       changed_when: false
 
@@ -26,12 +40,50 @@
       # Le dossier local doit exister même en --check pour permettre la suite.
       check_mode: false
 
+    - name: Relever les empreintes des clés d'hôte déjà enregistrées
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -l
+          - -F
+          - "{{ preflight_known_host_name }}"
+          - -f
+          - "{{ preflight_known_hosts }}"
+      register: preflight_old_fingerprints
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Avertir si une clé d'hôte existante va être remplacée
+      ansible.builtin.debug:
+        msg:
+          - "Une clé d'hôte existe déjà pour {{ preflight_known_host_name }}."
+          - "Empreinte(s) actuelle(s) : {{ preflight_old_fingerprints.stdout_lines | reject('match', '^#') | join(', ') }}"
+          - "Suppression avant le scan ; sauvegarde dans {{ preflight_known_hosts }}.old."
+          - "Vérifier qu'il s'agit d'une VM recréée et non d'une usurpation."
+      when: preflight_old_fingerprints.rc == 0
+
+    - name: Supprimer les anciennes clés d'hôte avant le scan
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -R
+          - "{{ preflight_known_host_name }}"
+          - -f
+          - "{{ preflight_known_hosts }}"
+      when: preflight_old_fingerprints.rc == 0
+      changed_when: true
+      # Provisionnement local indispensable avant la vérification stricte.
+      check_mode: false
+
     - name: Relever les clés d'hôte SSH des nœuds
       ansible.builtin.command:
         argv:
           - ssh-keyscan
           - -T
           - "5"
+          - -p
+          - "{{ preflight_ssh_port }}"
           - "{{ ansible_host }}"
       register: preflight_ssh_keyscan
       changed_when: false
@@ -44,9 +96,9 @@
 
     - name: Enregistrer les clés d'hôte SSH (TOFU)
       ansible.builtin.known_hosts:
-        name: "{{ ansible_host }}"
+        name: "{{ preflight_known_host_name }}"
         key: "{{ item }}"
-        path: "{{ lookup('env', 'HOME') }}/.ssh/known_hosts"
+        path: "{{ preflight_known_hosts }}"
       loop: >-
         {{ preflight_ssh_keyscan.stdout_lines
         | select('match', '^[^#]') | list }}

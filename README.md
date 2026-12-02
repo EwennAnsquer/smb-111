@@ -408,9 +408,9 @@ Flux entrants UFW :
 - CIDR pods/services K3s (`10.42.0.0/16`, `10.43.0.0/16`) ;
 - NodePorts `30000-32767` désactivés par défaut (`hardening_nodeport_enabled`).
 
-kube-vip est en mode ARP (`vip_arp=true`) : les annonces ARP ne sont pas filtrées par UFW et VRRP n'est pas utilisé. Les mises à jour utilisent `upgrade: safe` sans redémarrage automatique ; les correctifs de sécurité sont appliqués par `unattended-upgrades`, et les redémarrages kernel sont planifiés un nœud à la fois avec `maintenance.yml` (drain, reboot, uncordon).
+kube-vip est en mode ARP (`vip_arp=true`) : les annonces ARP ne sont pas filtrées par UFW et VRRP n'est pas utilisé. Les mises à jour utilisent `upgrade: safe` sans redémarrage automatique ; les correctifs de sécurité sont appliqués par `unattended-upgrades`, et les redémarrages requis (`/var/run/reboot-required` ou nouveau noyau) sont planifiés un nœud à la fois avec `maintenance.yml` (drain, reboot, uncordon), avec un contrôle avant et après la fenêtre.
 
-Les clés d'hôte SSH sont relevées par `preflight.yml` (TOFU, `ssh-keyscan`) puis vérifiées strictement (`host_key_checking = True`). k9s et kubelogin sont épinglés par version et empreinte SHA-256 dans `ansible/roles/kubeconfig_local/defaults/main.yml`.
+Les clés d'hôte SSH sont relevées par `preflight.yml` (TOFU, `ssh-keyscan`) : les entrées obsolètes sont supprimées avant le scan (sauvegarde `known_hosts.old`), puis la vérification reste stricte (`host_key_checking = True`). La procédure de remplacement d'une VM avec la même IP est décrite dans [`docs/operations-ansible.md`](docs/operations-ansible.md). k9s et kubelogin sont épinglés par version et empreinte SHA-256 dans `ansible/roles/kubeconfig_local/defaults/main.yml`.
 
 ### Suivre le déploiement Flux
 
