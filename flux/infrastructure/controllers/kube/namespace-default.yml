@@ -1,0 +1,21 @@
+---
+# Le namespace default est créé par k3s et sert aux pods de debug ad hoc
+# (netshoot, tests de connectivité de docs/securite-reseau.md). Ces images
+# tournent en root : restricted casserait ces procédures, on fixe donc baseline
+# plutôt que de dépendre du profil par défaut du cluster.
+#
+# L'annotation de prune désactivé évite que Flux supprime ce namespace critique
+# si le fichier venait à être retiré du dépôt.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: default
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/audit-version: latest
+    pod-security.kubernetes.io/warn: baseline
+    pod-security.kubernetes.io/warn-version: latest

@@ -1,4 +1,7 @@
 ---
+# Longhorn impose le profil privileged : moteur et instance-manager montent des
+# hostPath (/var/lib/longhorn), pilotent iSCSI et créent des DaemonSets privilégiés
+# (recovery, webhook, backing-image).
 apiVersion: v1
 kind: Namespace
 metadata:

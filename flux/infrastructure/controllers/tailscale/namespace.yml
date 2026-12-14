@@ -1,4 +1,7 @@
 ---
+# L'operator Tailscale et les pods proxy doivent être privilégiés pour créer
+# l'interface TUN et manipuler les règles réseau du nœud (même exigence que
+# kube-vip/klipper-lb dans kube-system).
 apiVersion: v1
 kind: Namespace
 metadata:

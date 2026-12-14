@@ -1,0 +1,21 @@
+---
+# Le namespace flux-system est créé par le bootstrap Flux (gotk-components.yaml,
+# fichier généré à ne pas éditer). On complète ici les labels PSA : les quatre
+# contrôleurs Flux v2.10.1 sont déjà durcis (runAsNonRoot, seccompProfile
+# RuntimeDefault, drop ALL, rootfs en lecture seule), donc restricted est tenable.
+#
+# L'annotation de prune désactivé évite que Flux supprime son propre namespace
+# si ce fichier venait à être retiré du dépôt.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flux-system
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest

@@ -108,8 +108,8 @@ done
 
 | Namespace | enforce | audit | warn | Justification |
 |---|---|---|---|---|
-| `quinzo` | `baseline` | `restricted` | `restricted` | pods déjà restricted-compatibles |
-| `lldap-system` | `baseline` | `restricted` | `restricted` | pods durcis dans ce lot |
+| `quinzo` | `restricted` | `restricted` | `restricted` | app, initContainer et Redis conformes (UID non-root, seccomp, drop ALL) |
+| `lldap-system` | `restricted` | `restricted` | `restricted` | Deployment et CronJob durcis (UID 1000, seccomp, drop ALL) |
 | `authelia-system` | `baseline` | `restricted` | `restricted` | chart root, PVC `/config` root |
 | `cert-manager-system` | `baseline` | `restricted` | `restricted` | webhook OVH et chart cert-manager |
 | `traefik-system` | `baseline` | `restricted` | `restricted` | chart déjà hardened |
@@ -117,7 +117,8 @@ done
 | `longhorn-system` | `privileged` | `privileged` | `privileged` | iSCSI, moteur, hostPath |
 | `tailscale-system` | `privileged` | `privileged` | `privileged` | pods proxy privilégiés |
 | `kube-system` | `privileged` | `privileged` | `privileged` | kube-vip, klipper-lb, CoreDNS, metrics-server |
-| `flux-system` | inchangé | — | `restricted` | namespace généré par Flux |
+| `flux-system` | `restricted` | `restricted` | `restricted` | contrôleurs Flux durcis (runAsNonRoot, seccomp, drop ALL) |
+| `default` | `baseline` | `baseline` | `baseline` | namespace k3s, pods de debug ad hoc en root (netshoot) |
 
 `monitoring-system` ne peut pas être en `baseline` : le DaemonSet
 `prometheus-node-exporter` utilise `hostNetwork`, `hostPID` et monte `/proc`,
@@ -128,6 +129,18 @@ Le namespace `kube-system` est déclaré dans
 `flux/infrastructure/controllers/kube/namespace.yml` avec l'annotation
 `kustomize.toolkit.fluxcd.io/prune: disabled` pour éviter toute suppression
 accidentelle par Flux.
+
+Le namespace `flux-system` est créé par le bootstrap Flux
+(`gotk-components.yaml`, fichier généré). Ses labels PSA sont complétés par
+`flux/infrastructure/controllers/flux-system/namespace.yml`, également marqué
+`prune: disabled`. Le namespace `default` (créé par k3s) est fixé en `baseline`
+par `flux/infrastructure/controllers/kube/namespace-default.yml` : les pods de
+debug ad hoc décrits plus bas tournent en root et seraient refusés en
+`restricted`.
+
+Les namespaces `quinzo` et `lldap-system` sont passés en `enforce=restricted` ;
+après réconciliation, recréer leurs pods (Deployment, CronJob de bootstrap,
+initContainer `wait-for-redis` et Redis) pour valider l'admission.
 
 ## DNS du cluster
 
@@ -343,6 +356,7 @@ for d in \
   flux/infrastructure/controllers/monitoring \
   flux/infrastructure/controllers/traefik \
   flux/infrastructure/controllers/kube \
+  flux/infrastructure/controllers/flux-system \
   flux/apps \
   flux/apps/quinzo; do
   kubectl kustomize "$d" >/dev/null || exit 1
@@ -369,6 +383,8 @@ kubectl apply --dry-run=server \
   -f flux/infrastructure/controllers/traefik/namespace.yml \
   -f flux/infrastructure/controllers/traefik/networkpolicy.yml \
   -f flux/infrastructure/controllers/kube/namespace.yml \
+  -f flux/infrastructure/controllers/kube/namespace-default.yml \
+  -f flux/infrastructure/controllers/flux-system/namespace.yml \
   -f flux/apps/quinzo/namespace.yml \
   -f flux/apps/quinzo/networkpolicy.yml
 ```
@@ -377,7 +393,7 @@ kubectl apply --dry-run=server \
 # Labels PSA
 kubectl get ns -o custom-columns='NAME:.metadata.name,ENFORCE:.metadata.labels.pod-security\.kubernetes\.io/enforce,AUDIT:.metadata.labels.pod-security\.kubernetes\.io/audit'
 
-# Test de rejet (doit être refusé en baseline)
+# Test de rejet (doit être refusé, quinzo est en restricted)
 kubectl -n quinzo run psa-test --image=busybox:1.38.0 --restart=Never --dry-run=server \
   --overrides='{"spec":{"containers":[{"name":"psa-test","image":"busybox:1.38.0","securityContext":{"privileged":true}}]}}'
 ```
