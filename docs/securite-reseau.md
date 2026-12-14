@@ -219,10 +219,15 @@ les `302`/`401` du portail d'authentification. Aucune CSP n'est posée :
 Grafana, Longhorn et Quinzo utilisent des scripts inline.
 
 HSTS : `forceSTSHeader: false` et `stsPreload: false`. Le navigateur ne reçoit
-HSTS que sur les réponses TLS ; l'entrée `web` se contente de rediriger (`301`)
+HSTS que sur les réponses TLS ; l'entrée `web` se contente de rediriger (`308`)
 vers `websecure`, sans HSTS. `includeSubDomains` ne couvre que les
 sous-domaines de l'hôte qui émet l'en-tête ; tous les domaines exposés sont en
 HTTPS et aucun service interne HTTP ne passe par Traefik.
+
+Le portail `auth` conserve en plus la chaîne `authelia-system-chain-authelia`
+après le middleware commun : elle réapplique `Cache-Control: no-store` et
+`Pragma: no-cache` sur la page de connexion, sans écraser les en-têtes communs
+(le premier middleware de la liste est le plus externe).
 
 `providers.kubernetesCRD.allowCrossNamespace` reste à `false` : aucun
 `IngressRoute` n'existe et les annotations `router.middlewares` des Ingress
@@ -238,7 +243,7 @@ kubectl get ingress -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.
 
 curl -sSI https://quinzo.smb-111.azby.fr | grep -iE '^(strict-transport-security|x-content-type-options|x-frame-options|referrer-policy|permissions-policy)'
 curl -sSI https://auth.smb-111.azby.fr | grep -iE '^(strict-transport-security|x-content-type-options|x-frame-options|referrer-policy|permissions-policy)'
-# HTTP seul : 301 vers https, sans strict-transport-security
+# HTTP seul : 308 vers https, sans strict-transport-security
 curl -sSI http://quinzo.smb-111.azby.fr | grep -iE '^(HTTP/|location|strict-transport-security)'
 ```
 

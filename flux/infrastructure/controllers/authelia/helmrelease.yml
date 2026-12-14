@@ -75,7 +75,9 @@ spec:
       annotations:
         traefik.ingress.kubernetes.io/router.entrypoints: websecure
         traefik.ingress.kubernetes.io/router.tls: "true"
-        traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd
+        # En-têtes communs en premier (ils gagnent sur les doublons), puis la
+        # chaîne Authelia qui conserve Cache-Control/Pragma de la page de login.
+        traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-chain-authelia@kubernetescrd
         cert-manager.io/cluster-issuer: letsencrypt-prod
       tls:
         enabled: true
