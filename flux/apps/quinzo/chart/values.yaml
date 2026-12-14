@@ -62,6 +62,11 @@ redis:
   serverCommand: valkey-server
   # Vide = généré et conservé lors des mises à jour
   password: ""
+  # Mono-réplica assumé : pas de Sentinel, donc pas de PDB (un minAvailable=1
+  # bloquerait les drains). La perte du pod interrompt les parties en cours mais
+  # l'état est rechargé depuis l'AOF (appendonly yes, appendfsync everysec dans
+  # templates/secret.yaml, soit un RPO ≤ 1 s). La perte du volume est couverte
+  # par le backup quotidien (RPO ≤ 24 h) ; voir docs/sauvegardes-restauration.md.
   persistence:
     # Conserve partie en cours, thèmes et identifiants si le pod Redis redémarre.
     # Volume Longhorn répliqué (x2) et sauvegardé par le RecurringJob daily-backup.

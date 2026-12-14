@@ -43,6 +43,12 @@ spec:
         limits:
           memory: 512Mi         # argon2 est gourmand en mémoire au login
 
+    # Mono-réplica SQLite + PVC ReadWriteOnce : pas de PDB.
+    # Un minAvailable=1 bloquerait les drains ; l'indisponibilité courte est
+    # encadrée par la fenêtre de maintenance de docs/sauvegardes-restauration.md.
+    podDisruptionBudget:
+      enabled: false
+
     # SQLite + notifications sur un PVC Longhorn répliqué (x2) et sauvegardé par
     # le RecurringJob daily-backup (groupe default).
     # Attention : le champ storageClassName du PVC est immuable ; un PVC existant

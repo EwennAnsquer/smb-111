@@ -28,6 +28,83 @@ Les snapshots etcd restent sur le disque racine des VM (30 Go, pas de disque
 dédié) : ils protègent d'une erreur de manipulation ou d'un reset du datastore,
 pas de la perte d'un nœud. **L'export hors site est la seule protection réelle.**
 
+## Disponibilité des services critiques
+
+Les services à mono-réplica (Authelia, LLDAP, Redis Quinzo) ne sont pas couverts
+par un PodDisruptionBudget : un `minAvailable: 1` bloquerait indéfiniment les
+drains, et un `maxUnavailable: 1` n'apporterait aucune protection. Leur
+indisponibilité est donc assumée et encadrée par la fenêtre de maintenance
+ci-dessous. Quinzo et Traefik conservent leur PDB `minAvailable: 1`.
+
+RPO = perte de données maximale ; RTO = délai cible de retour au service. Les
+RTO supposent Longhorn sain et une capacité de scheduling disponible : pendant
+un incident Longhorn ou DNS, ils ne sont pas garantis.
+
+| Service | RPO | RTO cible | Comportement pendant un drain |
+|---|---|---|---|
+| Authelia | 0 pour un redémarrage de pod ; ≤ 24 h pour une perte de volume | ≤ 5 min (pod) ; ≤ 30 min (restauration) | Coupure de 1 à 3 min : portail et ForwardAuth indisponibles ; la base SQLite et les sessions sont conservées sur le PVC |
+| LLDAP | 0 pour un redémarrage de pod ; ≤ 24 h pour une perte de volume | ≤ 5 min (pod) ; ≤ 30 min (restauration) | Coupure de 1 à 3 min : authentification Authelia et interface LLDAP indisponibles |
+| Redis Quinzo | ≤ 1 s (AOF `everysec`) ; ≤ 24 h pour une perte de volume | ≤ 3 min (pod) ; ≤ 30 min (restauration) | Coupure de 1 à 3 min : `/readyz` échoue sur tous les pods Quinzo, parties en cours interrompues, leader réélu au retour |
+| Quinzo | 0 (état dans Redis) | 0 | Transparent avec 2 réplicas et le PDB `minAvailable: 1` |
+| Traefik | N/A | 0 | Transparent avec 2 réplicas et le PDB `minAvailable: 1` |
+
+### Fenêtre de maintenance
+
+Un drain évince immédiatement les pods sans PDB : le pod est recréé sur un autre
+nœud, mais le volume RWO doit d'abord être détaché puis rattaché par Longhorn.
+Appliquer la procédure suivante, un nœud à la fois :
+
+1. vérifier qu'aucun volume Longhorn n'est `degraded` ou `faulted` et qu'aucun
+   incident DNS/Longhorn n'est en cours ;
+2. repérer les pods critiques et leur nœud :
+
+   ```bash
+   kubectl get pods -A -o wide | grep -E 'authelia|lldap|quinzo-redis'
+   ```
+
+3. annoncer la fenêtre, puis drainer un seul nœud :
+
+   ```bash
+   kubectl drain <node> --ignore-daemonsets --delete-emptydir-data --timeout=300s
+   ```
+
+4. attendre que les pods soient `Running` et `Ready`, puis vérifier les volumes
+   Longhorn avant de remettre le nœud en service :
+
+   ```bash
+   kubectl get pods -A -o wide | grep -E 'authelia|lldap|quinzo'
+   kubectl -n longhorn-system get volumes.longhorn.io
+   kubectl uncordon <node>
+   ```
+
+Ne jamais drainer simultanément deux nœuds portant Authelia, LLDAP ou Redis. Si
+ces trois pods sont sur le même nœud, la coupure est groupée : la prévoir dans
+la fenêtre et vérifier le retour de l'authentification avant de poursuivre.
+
+### Redis Quinzo : AOF, pas de Sentinel
+
+Le chart active déjà AOF (`appendonly yes`, `appendfsync everysec`) : un
+redémarrage de pod recharge l'état depuis le PVC, avec au plus une seconde de
+perte. La perte du volume est couverte par le RecurringJob `daily-backup`
+(RPO ≤ 24 h). Sentinel n'est pas retenu pour l'instant : il ajouterait trois
+Redis et trois sentinelles pour un service dont l'interruption pendant un drain
+est déjà acceptée. Cette décision est à réexaminer si les parties doivent
+survivre à la perte d'un pod sans interruption.
+
+### Sondes et ressources
+
+Les sondes et ressources sont cohérentes avec ces services :
+
+- Authelia : sondes `startup`/`readiness`/`liveness` du chart, 50m/128Mi en
+  requête et 512Mi en limite mémoire (argon2) ;
+- LLDAP : sondes TCP `startup`/`readiness`/`liveness` sur `17170`, 25m/64Mi en
+  requête et 256Mi en limite mémoire ;
+- Redis : sondes TCP `readiness`/`liveness`, complétées par un `startupProbe`
+  pour absorber le chargement AOF, 25m/32Mi en requête et 128Mi en limite
+  mémoire ; surveiller la consommation si le jeu de données grossit ;
+- Quinzo : sondes HTTP `startup`/`readiness`/`liveness` et `preStop`, 50m/96Mi
+  en requête et 256Mi en limite mémoire.
+
 ## Vérifications courantes
 
 ```bash
