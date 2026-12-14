@@ -26,7 +26,12 @@ spec:
       kubernetesGateway:
         enabled: false
       kubernetesCRD:
-        allowCrossNamespace: true
+        # Les Ingress référencent le ForwardAuth Authelia par annotation
+        # router.middlewares : ces références relèvent de kubernetesIngress
+        # (crossProviderNamespaces non défini = autorisé). Aucun IngressRoute
+        # n'existe, donc allowCrossNamespace reste false. À repasser à true
+        # seulement si un IngressRoute doit référencer un autre namespace.
+        allowCrossNamespace: false
     gateway:
       listeners:
         web:

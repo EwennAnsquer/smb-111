@@ -1,0 +1,22 @@
+---
+# En-têtes de sécurité HTTP des Ingress exposés en HTTPS.
+# HSTS : émis uniquement sur les réponses TLS (forceSTSHeader: false),
+# sans preload pour rester réversible. Les backends internes en HTTP
+# (services ClusterIP) ne passent pas par ce middleware.
+# Pas de CSP ici : Grafana, Longhorn et Quinzo utilisent des scripts/styles
+# inline ; un CSP global casserait leurs interfaces (à traiter par app).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: headers-securite
+  namespace: traefik-system
+spec:
+  headers:
+    stsSeconds: 31536000
+    stsIncludeSubdomains: true
+    stsPreload: false
+    forceSTSHeader: false
+    contentTypeNosniff: true
+    frameDeny: true
+    referrerPolicy: strict-origin-when-cross-origin
+    permissionsPolicy: "geolocation=(), microphone=(), payment=(), usb=()"

@@ -206,6 +206,42 @@ Flux.
 | `traefik-system` | `quinzo/quinzo` | `3000` | NetworkPolicy du chart |
 | `monitoring-system` | `traefik-system` | `9100` | métriques Traefik (si scrape activé) |
 
+### En-têtes de sécurité (Traefik)
+
+Le Middleware `traefik-system/headers-securite`
+(`flux/infrastructure/controllers/traefik/middleware-headers.yml`) ajoute HSTS,
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: strict-origin-when-cross-origin` et `Permissions-Policy`.
+
+Il est référencé par l'annotation `router.middlewares` de chaque Ingress,
+**avant** le ForwardAuth Authelia : les en-têtes sont ainsi présents même sur
+les `302`/`401` du portail d'authentification. Aucune CSP n'est posée :
+Grafana, Longhorn et Quinzo utilisent des scripts inline.
+
+HSTS : `forceSTSHeader: false` et `stsPreload: false`. Le navigateur ne reçoit
+HSTS que sur les réponses TLS ; l'entrée `web` se contente de rediriger (`301`)
+vers `websecure`, sans HSTS. `includeSubDomains` ne couvre que les
+sous-domaines de l'hôte qui émet l'en-tête ; tous les domaines exposés sont en
+HTTPS et aucun service interne HTTP ne passe par Traefik.
+
+`providers.kubernetesCRD.allowCrossNamespace` reste à `false` : aucun
+`IngressRoute` n'existe et les annotations `router.middlewares` des Ingress
+sont résolues par `kubernetesIngress` (`crossProviderNamespaces` non défini,
+donc autorisé). Le repasser à `true` uniquement si un `IngressRoute` doit
+référencer un Service ou un Middleware d'un autre namespace.
+
+Vérification :
+
+```bash
+kubectl -n traefik-system get middleware headers-securite -o yaml
+kubectl get ingress -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,MIDDLEWARES:.metadata.annotations.traefik\.ingress\.kubernetes\.io/router\.middlewares'
+
+curl -sSI https://quinzo.smb-111.azby.fr | grep -iE '^(strict-transport-security|x-content-type-options|x-frame-options|referrer-policy|permissions-policy)'
+curl -sSI https://auth.smb-111.azby.fr | grep -iE '^(strict-transport-security|x-content-type-options|x-frame-options|referrer-policy|permissions-policy)'
+# HTTP seul : 301 vers https, sans strict-transport-security
+curl -sSI http://quinzo.smb-111.azby.fr | grep -iE '^(HTTP/|location|strict-transport-security)'
+```
+
 ### Authentification et annuaire
 
 | Source | Destination | Port | Remarque |

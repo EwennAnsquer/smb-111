@@ -85,7 +85,7 @@ spec:
         annotations:
           traefik.ingress.kubernetes.io/router.entrypoints: websecure
           traefik.ingress.kubernetes.io/router.tls: "true"
-          traefik.ingress.kubernetes.io/router.middlewares: authelia-system-forwardauth-authelia@kubernetescrd
+          traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-forwardauth-authelia@kubernetescrd
           cert-manager.io/cluster-issuer: letsencrypt-prod
         hosts:
           - vmui.smb-111.azby.fr
@@ -106,7 +106,7 @@ spec:
         annotations:
           traefik.ingress.kubernetes.io/router.entrypoints: websecure
           traefik.ingress.kubernetes.io/router.tls: "true"
-          traefik.ingress.kubernetes.io/router.middlewares: authelia-system-forwardauth-authelia@kubernetescrd
+          traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-forwardauth-authelia@kubernetescrd
           cert-manager.io/cluster-issuer: letsencrypt-prod
         hosts:
           - vmalert.smb-111.azby.fr
@@ -142,7 +142,7 @@ spec:
         annotations:
           traefik.ingress.kubernetes.io/router.entrypoints: websecure
           traefik.ingress.kubernetes.io/router.tls: "true"
-          traefik.ingress.kubernetes.io/router.middlewares: authelia-system-forwardauth-authelia@kubernetescrd
+          traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-forwardauth-authelia@kubernetescrd
           cert-manager.io/cluster-issuer: letsencrypt-prod
         hosts:
           - alertmanager.smb-111.azby.fr
@@ -311,7 +311,7 @@ spec:
         annotations:
           traefik.ingress.kubernetes.io/router.entrypoints: websecure
           traefik.ingress.kubernetes.io/router.tls: "true"
-          traefik.ingress.kubernetes.io/router.middlewares: authelia-system-forwardauth-authelia@kubernetescrd
+          traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-forwardauth-authelia@kubernetescrd
           cert-manager.io/cluster-issuer: letsencrypt-prod
         hosts:
           - grafana.smb-111.azby.fr

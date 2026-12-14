@@ -75,6 +75,7 @@ spec:
       annotations:
         traefik.ingress.kubernetes.io/router.entrypoints: websecure
         traefik.ingress.kubernetes.io/router.tls: "true"
+        traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd
         cert-manager.io/cluster-issuer: letsencrypt-prod
       tls:
         enabled: true
