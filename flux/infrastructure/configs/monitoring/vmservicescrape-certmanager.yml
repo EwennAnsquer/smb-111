@@ -1,0 +1,23 @@
+---
+# cert-manager expose ses métriques sur le service cert-manager (port 9402)
+# mais le chart ne crée pas de ServiceMonitor : ce VMServiceScrape collecte
+# certmanager_certificate_expiration_timestamp_seconds et
+# certmanager_certificate_ready_status utilisées par les alertes certificats.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: cert-manager
+  namespace: monitoring-system
+spec:
+  namespaceSelector:
+    matchNames:
+      - cert-manager-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cert-manager
+      app.kubernetes.io/component: controller
+  endpoints:
+    - port: http-metrics
+      path: /metrics
+      interval: 30s
+  jobLabel: app.kubernetes.io/component

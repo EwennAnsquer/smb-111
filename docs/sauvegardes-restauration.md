@@ -56,7 +56,16 @@ Alertes associées (groupe `smb-111.backups`) :
 - `LonghornBackupFailed` : un Backup est passé en erreur (état 4) récemment.
 - `LonghornBackupTooOld` : aucun backup réussi depuis plus de 26 h pour un
   volume (ou volume jamais sauvegardé).
+- `LonghornVolumeNeverBackedUp` : la série `longhorn_volume_last_backup_at`
+  est absente pour un volume (couvre le cas où `LonghornBackupTooOld` reste
+  silencieuse).
+- `LonghornBackupTargetUnavailable` : la cible S3 est indisponible depuis
+  plus de 10 minutes.
+- `LonghornBackupMetricsMissing` : les métriques de backup Longhorn ne sont
+  plus scrapées.
 - `EtcdSnapshotTooOld` : le snapshot etcd local le plus récent a plus de 26 h.
+- `EtcdSnapshotMetricsMissing` : la métrique d'âge du snapshot etcd n'est plus
+  exposée par le collecteur textfile.
 - `EtcdOffsiteExportFailed` : le dernier export rclone hors site a échoué.
 - `EtcdOffsiteExportTooOld` : aucun export hors site réussi depuis plus de 26 h.
 - `EtcdOffsiteMetricsMissing` : les métriques d'export ne sont plus scrapées.
@@ -664,6 +673,74 @@ sudo k3s secrets-encrypt status   # Enabled + All hashes match
 
 Consigner le test dans le journal ci-dessous.
 
+## Tester les alertes et les notifications
+
+Une alerte non reçue n'est pas une alerte : après toute modification des règles,
+vérifier leur chargement puis injecter une alerte synthétique. Ne pas exécuter ce
+test pendant un incident en cours (le canal Discord et la boîte email sont déjà
+sollicités).
+
+Prérequis : `vmsingle`, `vmalert` et Alertmanager doivent être `Running` pour
+vérifier le chargement des règles. Le test direct d'Alertmanager ci-dessous ne
+dépend que d'Alertmanager, mais il ne prouve pas l'évaluation des règles.
+
+```bash
+kubectl -n monitoring-system get pod \
+  -l app.kubernetes.io/name=vmsingle
+kubectl -n monitoring-system get pod | grep -E 'vmalert|vmalertmanager'
+```
+
+### Vérifier le chargement des règles
+
+```bash
+kubectl get vmrule -A
+kubectl -n monitoring-system get vmrule smb-111-custom-alerts \
+  -o jsonpath='{.status.updateStatus}{"\n"}'
+
+kubectl -n monitoring-system port-forward \
+  svc/vmalert-vm-stack-victoria-metrics-k8s-stack 8080:8080 &
+curl -s http://127.0.0.1:8080/api/v1/rules \
+  | jq '[.data.groups[].rules[] | select(.lastError != "")]'
+curl -s http://127.0.0.1:8080/api/v1/alerts | jq '.data.alerts'
+```
+
+Le premier `jq` doit renvoyer `[]` (aucune erreur de parsing). Le statut de la
+VMRule doit être `operational`.
+
+### Injecter une alerte de test
+
+L'API Alertmanager v2 permet de tester la chaîne de notification sans attendre
+une vraie panne. La route par défaut envoie vers le récepteur `admins`
+(Discord + email) ; les alertes `Watchdog`, `InfoInhibitor`, `KubeSchedulerDown`,
+`KubeControllerManagerDown` et `KubeProxyDown` sont volontairement filtrées.
+
+```bash
+kubectl -n monitoring-system port-forward \
+  svc/vmalertmanager-vm-stack-victoria-metrics-k8s-stack 9093:9093 &
+
+END=$(date -u -d '+5 minutes' +%Y-%m-%dT%H:%M:%SZ)
+curl -sS -X POST http://127.0.0.1:9093/api/v2/alerts \
+  -H 'Content-Type: application/json' \
+  -d "[{\"labels\":{\"alertname\":\"TestNotification\",\"severity\":\"warning\",\"instance\":\"manual-test\"},\"annotations\":{\"summary\":\"Test manuel des notifications\"},\"endsAt\":\"$END\"}]"
+
+curl -s http://127.0.0.1:9093/api/v2/alerts \
+  | jq '.[] | {alertname: .labels.alertname, status: .status.state}'
+```
+
+Attendre au moins `group_wait` (voir la configuration Alertmanager) puis vérifier
+la réception du message dans le canal Discord et dans la boîte email configurés.
+L'alerte est ensuite résolue automatiquement à `endsAt` ; pour la clôturer tout
+de suite, réinjecter la même alerte avec un `endsAt` passé.
+
+Si `amtool` est disponible, l'équivalent est :
+
+```bash
+amtool --alertmanager.url=http://127.0.0.1:9093 \
+  alert add alertname=TestNotification severity=warning
+```
+
+Consigner le résultat dans le journal ci-dessous.
+
 ## Journal des tests
 
 Consigner chaque test (date, environnement, volume/snapshot, résultat) :
@@ -671,6 +748,7 @@ Consigner chaque test (date, environnement, volume/snapshot, résultat) :
 | Date | Type | Cible | Résultat | Opérateur |
 |---|---|---|---|---|
 | | Longhorn | | | |
+| | Notifications | `TestNotification` (Discord + email) | | |
 | | etcd | | | |
 | | Secrets | `authelia-oidc` (namespace de test) | | |
 | | Secrets | `sops-age` | | |

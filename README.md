@@ -575,7 +575,11 @@ Le script supprime le cache `~/.kube/cache/oidc-login` ; la prochaine commande k
 - **etcd** : snapshot automatique à 03:00 sur chaque master (14 conservés dans `/var/backups/k3s-etcd`), export hors site automatisé à 03:30 par le rôle Ansible `etcd_offsite` (`rclone` vers le bucket MinIO `smb-111-etcd`, rétention 30 jours).
 - **Secrets Kubernetes** : chiffrés au repos dans etcd (`secrets-encryption: true`, AES-CBC). La clé `encryption-config.json` est sauvegardée avec le jeton etcd dans le coffre hors ligne, jamais dans le bucket des snapshots ; sans elle, un snapshot ne permet pas de relire les Secrets. Activation, rotation et restauration : [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md).
 - Identifiants du bucket etcd dans `ansible/group_vars/secrets.enc.yml` (SOPS), jamais en clair dans le dépôt.
-- Alertes `LonghornBackupFailed`, `LonghornBackupTooOld`, `EtcdSnapshotTooOld`, `EtcdOffsiteExportFailed`, `EtcdOffsiteExportTooOld` et `EtcdOffsiteMetricsMissing` dans le groupe `smb-111.backups`.
+- Alertes de sauvegarde dans le groupe `smb-111.backups` : `LonghornBackupFailed`,
+  `LonghornBackupTooOld`, `LonghornVolumeNeverBackedUp`,
+  `LonghornBackupTargetUnavailable`, `LonghornBackupMetricsMissing`,
+  `EtcdSnapshotTooOld`, `EtcdSnapshotMetricsMissing`, `EtcdOffsiteExportFailed`,
+  `EtcdOffsiteExportTooOld` et `EtcdOffsiteMetricsMissing`.
 - Procédure d'export hors site et **test de restauration pas à pas** : [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md).
 
 ---

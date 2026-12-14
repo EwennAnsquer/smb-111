@@ -3,5 +3,6 @@ kind: Kustomization
 resources:
   - vmscrapeconfig-etcd.yml
   - vmservicescrape-longhorn.yml
+  - vmservicescrape-certmanager.yml
   - alertmanager-rules.yml
 

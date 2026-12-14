@@ -48,6 +48,62 @@ spec:
             summary: "Mémoire élevée sur {{ $labels.instance }}"
             description: "Le nœud {{ $labels.instance }} utilise {{ $value | printf \"%.0f\" }} % de sa RAM depuis plus de 5 minutes (seuil : 85 %)."
 
+    - name: smb-111.certificates
+      rules:
+        # Seuil : 21 jours avant expiration, renouvellement Let's Encrypt largement couvert.
+        - alert: CertificateExpiringSoon
+          expr: (certmanager_certificate_expiration_timestamp_seconds - time()) / 86400 < 21
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificat expire bientôt : {{ $labels.namespace }}/{{ $labels.name }}"
+            description: "Le certificat {{ $labels.namespace }}/{{ $labels.name }} (émetteur {{ $labels.issuer_name }}) expire dans {{ $value | printf \"%.0f\" }} jours. Vérifier la réconciliation cert-manager et l'émetteur ACME."
+
+        # Seuil : 7 jours avant expiration, renouvellement en échec ou bloqué.
+        - alert: CertificateExpiringCritical
+          expr: (certmanager_certificate_expiration_timestamp_seconds - time()) / 86400 < 7
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Certificat expire sous 7 jours : {{ $labels.namespace }}/{{ $labels.name }}"
+            description: "Le certificat {{ $labels.namespace }}/{{ $labels.name }} expire dans {{ $value | printf \"%.0f\" }} jours. Vérifier `kubectl -n {{ $labels.namespace }} describe certificate {{ $labels.name }}` et les logs cert-manager."
+
+        # Condition Ready=False : échec de délivrance ou de renouvellement.
+        - alert: CertificateNotReady
+          expr: certmanager_certificate_ready_status{condition="False"} == 1
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Certificat non prêt : {{ $labels.namespace }}/{{ $labels.name }}"
+            description: "Le certificat {{ $labels.namespace }}/{{ $labels.name }} est en condition Ready=False depuis plus de 15 minutes (émetteur {{ $labels.issuer_name }}). Vérifier l'ordre ACME, le DNS et les logs cert-manager."
+
+    - name: smb-111.flux
+      rules:
+        # Flux 2.10 n'expose plus gotk_reconcile_condition : l'état des ressources
+        # est collecté par kube-state-metrics (gotk_resource_info), configuré dans
+        # le HelmRelease victoria-metrics-k8s-stack.
+        - alert: FluxReconcileFailing
+          expr: gotk_resource_info{ready="False",suspended!="true"} == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Réconciliation Flux en échec : {{ $labels.customresource_kind }} {{ $labels.exported_namespace }}/{{ $labels.name }}"
+            description: "La ressource Flux {{ $labels.customresource_kind }} {{ $labels.exported_namespace }}/{{ $labels.name }} n'est pas Ready depuis plus de 15 minutes. Vérifier `flux get` et les logs du contrôleur concerné."
+
+        # Détecte une configuration KSM cassée ou l'absence des métriques Flux.
+        - alert: FluxMetricsMissing
+          expr: absent(gotk_resource_info)
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Métriques Flux absentes de kube-state-metrics"
+            description: "Aucune métrique gotk_resource_info n'est scrapée : vérifier la configuration customResourceState de kube-state-metrics et ses droits RBAC sur les CRD Flux."
+
     - name: smb-111.backups
       rules:
         # Un Backup qui passe en erreur (état 4) déclenche l'alerte pendant 6 h.
@@ -71,6 +127,40 @@ spec:
           annotations:
             summary: "Pas de backup réussi depuis >26 h : {{ $labels.pvc_namespace }}/{{ $labels.pvc }}"
             description: "Le backup quotidien de 02:00 n'a pas abouti pour le volume {{ $labels.volume }} (cible indisponible, job en échec ou volume jamais sauvegardé)."
+
+        # Cas où la série longhorn_volume_last_backup_at est absente : la règle
+        # LonghornBackupTooOld ne peut pas se déclencher, d'où cette règle dédiée.
+        - alert: LonghornVolumeNeverBackedUp
+          expr: |
+            max by (volume, pvc_namespace, pvc) (longhorn_volume_capacity_bytes)
+            unless on (volume, pvc_namespace, pvc)
+            max by (volume, pvc_namespace, pvc) (longhorn_volume_last_backup_at)
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Volume Longhorn jamais sauvegardé : {{ $labels.pvc_namespace }}/{{ $labels.pvc }}"
+            description: "Aucune métrique de dernier backup n'existe pour le volume {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}). Vérifier que le RecurringJob daily-backup s'applique bien à ce volume et que la cible S3 est joignable."
+
+        # La cible de backup expose une condition unavailable (1 = cible indisponible).
+        - alert: LonghornBackupTargetUnavailable
+          expr: longhorn_backup_target_status{condition="unavailable"} == 1
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Cible de backup Longhorn indisponible : {{ $labels.backup_target }}"
+            description: "La cible de backup {{ $labels.backup_target }} est indisponible depuis plus de 10 minutes (raison : {{ $labels.condition_reason }}). Vérifier MinIO, le secret minio-backup-secret et la connectivité S3."
+
+        # Garde-fou : métriques Longhorn absentes ou collecteur arrêté.
+        - alert: LonghornBackupMetricsMissing
+          expr: absent(longhorn_volume_last_backup_at)
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Métriques de backup Longhorn absentes"
+            description: "Aucune série longhorn_volume_last_backup_at n'est scrapée : vérifier le VMServiceScrape longhorn, le service longhorn-backend et les logs de longhorn-manager."
 
         # Le snapshot local est créé à 03:00 : 26 h laissent une exécution de marge.
         - alert: EtcdSnapshotTooOld
@@ -101,6 +191,17 @@ spec:
             summary: "Pas d'export etcd réussi depuis >26 h : {{ $labels.instance }}"
             description: "Le timer etcd-offsite-export.timer n'a pas réussi à exporter le snapshot etcd de {{ $labels.instance }} depuis plus de 26 h (timer arrêté, credentials invalides ou MinIO injoignable)."
 
+        # Le rôle etcd_offsite écrit la date du snapshot local dans le collecteur
+        # textfile de node-exporter. Sans cette série, EtcdSnapshotTooOld est muette.
+        - alert: EtcdSnapshotMetricsMissing
+          expr: absent(etcd_snapshot_local_last_created_timestamp_seconds)
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Métriques de snapshot etcd absentes"
+            description: "Aucune métrique etcd_snapshot_local_last_created_timestamp_seconds n'est scrapée : vérifier le timer etcd-offsite-export.timer et le fichier /var/lib/node-exporter/textfile/etcd_offsite.prom sur les masters."
+
         # Détecte un collecteur textfile non configuré ou un répertoire absent.
         - alert: EtcdOffsiteMetricsMissing
           expr: absent(etcd_offsite_export_last_run_success)
@@ -113,6 +214,26 @@ spec:
 
     - name: smb-111.dns
       rules:
+        # Cible CoreDNS absente ou down : le job est "core-dns" (VMServiceScrape du chart).
+        - alert: CoreDNSDown
+          expr: absent(up{job="core-dns"}) or up{job="core-dns"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "CoreDNS indisponible"
+            description: "Aucune cible CoreDNS n'est up depuis plus de 5 minutes. Vérifier les pods coredns dans kube-system et la connectivité vers le port 9153."
+
+        # Les healthchecks des upstreams cassés précèdent souvent les SERVFAIL.
+        - alert: CoreDNSForwardHealthcheckBroken
+          expr: increase(coredns_forward_healthcheck_broken_total[5m]) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Healthcheck CoreDNS en échec"
+            description: "Au moins un healthcheck d'upstream CoreDNS a échoué dans les 5 dernières minutes. Vérifier les résolveurs 192.168.1.105/192.168.1.220 et la connectivité réseau."
+
         # Timeouts upstream -> SERVFAIL. Seuil : 5 % des réponses sur 5 minutes.
         - alert: CoreDNSServfailRateHigh
           expr: |
@@ -179,6 +300,19 @@ spec:
           annotations:
             summary: "PVC presque plein : {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }}"
             description: "Le PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} est utilisé à {{ $value | printf \"%.0f\" }} % (seuil : 85 %)."
+
+        # Seuil critique : la base peut passer en lecture seule ou le pod être évincé.
+        - alert: PersistentVolumeClaimSpaceCritical
+          expr: |
+            100 * kubelet_volume_stats_used_bytes
+            / kubelet_volume_stats_capacity_bytes
+            > 95
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "PVC saturé : {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }}"
+            description: "Le PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} est utilisé à {{ $value | printf \"%.0f\" }} % (seuil : 95 %). Libérer de l'espace ou étendre le volume sans attendre."
 
         # Tout PVC encore sur local-path est un volume non répliqué et non
         # sauvegardé : le VAP empêche les nouveaux, cette alerte couvre les PVC
