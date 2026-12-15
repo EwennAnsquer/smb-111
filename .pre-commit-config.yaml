@@ -1,4 +1,4 @@
-# Hook pre-commit : bloque tout commit contenant un secret en clair.
+# Hooks pre-commit locaux : secrets, formatage et qualité.
 # Installation : pre-commit install
 # Contrôle manuel : pre-commit run --all-files
 repos:
@@ -6,3 +6,26 @@ repos:
     rev: v8.30.1
     hooks:
       - id: gitleaks
+  - repo: https://github.com/antonbabenko/pre-commit-terraform
+    rev: v1.110.0
+    hooks:
+      - id: terraform_fmt
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+        args: ["-c", ".yamllint.yml"]
+        files: ^(flux|ansible|\.github)/.*\.ya?ml$|^\.sops\.ya?ml$|^\.yamllint\.ya?ml$
+        exclude: ^flux/clusters/prod/gotk-components\.yaml$|^flux/apps/quinzo/chart/templates/|\.enc\.
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1-1
+    hooks:
+      - id: shellcheck
+  - repo: local
+    hooks:
+      - id: ansible-lint
+        name: ansible-lint
+        entry: ansible-lint ansible/playbook.yml ansible/maintenance.yml ansible/upgrade-k3s.yml ansible/preflight.yml
+        language: system
+        pass_filenames: false
+        files: ^ansible/.*\.ya?ml$
