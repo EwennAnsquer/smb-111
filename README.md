@@ -61,13 +61,13 @@ et l'échec des certificats. Détails et vérifications :
 Avant de commencer, assurez-vous d'avoir installé les outils suivants sur votre machine d'administration (`devops`) :
 
 - **[Proxmox VE](https://www.proxmox.com/en/proxmox-virtual-environment/overview)** : Hyperviseur cible (accès réseau et compte administrateur requis).
-- **[Terraform](https://www.terraform.io/)** (>= 1.10, CI sur `1.15.8`) : Pour le provisioning des VMs (verrouillage natif du backend S3).
+- **[Terraform](https://www.terraform.io/)** (>= 1.10, CI sur `1.17.2`) : Pour le provisioning des VMs (verrouillage natif du backend S3).
 - **[Ansible](https://www.ansible.com/)** (validé avec `ansible-core` 2.21) : Pour le déploiement et l'automatisation du cluster.
 - **Collections Ansible** : `community.general` (ufw) et `community.sops` (déchiffrement des variables), versions épinglées dans `ansible/requirements.yml` (`13.5.1` et `2.5.1`) et installées par `deploy.sh` (accès réseau requis si elles sont absentes). Installation manuelle : `ansible-galaxy collection install -r ansible/requirements.yml`.
 - **[jq](https://jqlang.github.io/jq/)** : Vérification du plan Terraform avant application.
 - **`nc`** (`netcat-openbsd`) : Tests de connectivité réseau utilisés dans [docs/securite-reseau.md](docs/securite-reseau.md).
 - **[K3s](https://k3s.io/)** : Distribution Kubernetes légère, version épinglée `v1.37.2+k3s1` dans `ansible/group_vars/all.yml`.
-- **[kubectl](https://kubernetes.io/docs/tasks/tools/)** : CLI officielle de Kubernetes, alignée sur la version du cluster (écart maximal d'une mineure ; CI : `v1.36.3`).
+- **[kubectl](https://kubernetes.io/docs/tasks/tools/)** : CLI officielle de Kubernetes, alignée sur la version du cluster (écart maximal d'une mineure ; CI : `v1.37.2`).
 - **[k9s](https://k9scli.io/)** : Interface TUI pour gérer le cluster.
 - **[FluxCD](https://fluxcd.io/)** (CLI `flux`, version `2.10.1` via `flux_version`) : Outil de déploiement continu GitOps.
 - **[SOPS](https://github.com/getsops/sops)** : Outil de chiffrement de fichiers de configuration (YAML, JSON).
@@ -200,12 +200,16 @@ Les fichiers `*.enc.*` sont exclus dans `.gitleaks.toml` (contenu SOPS en base64
 
 Le workflow `.github/workflows/ci.yml` s'exécute sur chaque pull request et sur `main` :
 
-- `terraform fmt -check -recursive` et `terraform validate` (`init -backend=false`) ;
+- `terraform fmt -check -recursive`, `terraform validate` (`init -backend=false`) et `tflint` ;
 - `kubectl kustomize` sur les trois racines Flux (`infrastructure/controllers`, `infrastructure/configs`, `apps`) ;
+- `kubeconform` sur les manifestes rendus, avec les schémas Kubernetes et des CRD Flux/Traefik/Longhorn/VictoriaMetrics ;
+- `kube-linter` sur ces mêmes manifestes (RBAC, NetworkPolicy, CronJob, sécurité des pods) ;
 - `helm lint` et `helm template` de chaque chart/HelmRelease ;
-- `yamllint`, `ansible-lint` et `ansible-playbook --syntax-check` ;
+- `yamllint`, `ansible-lint`, `ansible-playbook --syntax-check`, `shellcheck` et `actionlint` ;
 - déchiffrement `sops -d` de chaque fichier `.enc.*`, sans afficher les valeurs ;
 - `gitleaks`.
+
+La CI garantit ainsi le formatage et la validité Terraform, les bonnes pratiques TFLint, la conformité des manifestes Kubernetes/Flux à leurs schémas, le respect des contrôles kube-linter, la cohérence des charts Helm avec leurs values, la qualité des playbooks Ansible, des scripts shell et du workflow GitHub Actions, ainsi que l'absence de secrets en clair. Les métadonnées `sops` sont retirées du rendu avant `kubeconform` : aucun secret n'est déchiffré pour ce contrôle.
 
 Le contrôle SOPS utilise le secret GitHub `SOPS_AGE_KEY`, qui contient la clé privée age. Il se crée une seule fois :
 
@@ -213,7 +217,7 @@ Le contrôle SOPS utilise le secret GitHub `SOPS_AGE_KEY`, qui contient la clé 
 gh secret set SOPS_AGE_KEY < ~/.config/sops/age/keys.txt
 ```
 
-Les PR issues de forks ne reçoivent pas ce secret : le contrôle SOPS est alors ignoré, mais `gitleaks` continue de s'exécuter.
+Les PR issues de forks ne reçoivent pas ce secret. Sur une PR sans `SOPS_AGE_KEY`, le déchiffrement est ignoré avec un avertissement ; `gitleaks` continue de s'exécuter. Sur `main`, le secret reste obligatoire et son absence fait échouer le job.
 
 ### Mises à jour automatisées (Renovate)
 
@@ -261,7 +265,7 @@ Avant chaque mise à jour : lire les release notes et les breaking changes, vér
 Procédure :
 
 1. approuver la mise à jour dans le Dependency Dashboard (composants critiques) ;
-2. relire la PR et vérifier la CI (`sops`, `gitleaks`) ;
+2. relire la PR et vérifier la CI (Terraform, manifestes, Helm, lint, `sops`, `gitleaks`) ;
 3. merger, puis forcer la réconciliation :
    ```bash
    flux reconcile kustomization infra-controllers --with-source

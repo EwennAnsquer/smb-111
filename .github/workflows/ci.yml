@@ -15,14 +15,21 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TERRAFORM_VERSION: "1.15.8"
-  KUBECTL_VERSION: "v1.36.3"
+  TERRAFORM_VERSION: "1.17.2"
+  KUBECTL_VERSION: "v1.37.2"
   HELM_VERSION: "v3.22.0"
   YQ_VERSION: "v4.53.3"
   SOPS_VERSION: "3.13.3"
   GITLEAKS_VERSION: "8.30.1"
   ANSIBLE_LINT_VERSION: "26.11.0"
   YAMLLINT_VERSION: "1.38.0"
+  KUBECONFORM_VERSION: "v0.8.0"
+  KUBE_LINTER_VERSION: "v0.8.3"
+  TFLINT_VERSION: "v0.66.0"
+  SHELLCHECK_VERSION: "v0.12.0"
+  ACTIONLINT_VERSION: "1.7.12"
+  # Commit du catalogue de schémas CRD utilisé par kubeconform.
+  CRDS_CATALOG_COMMIT: "c8d113b36f975e6aa942b34a80a2074d242dea08"
 
 jobs:
   terraform:
@@ -33,6 +40,12 @@ jobs:
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
+      - name: Installer TFLint
+        run: |
+          curl -fsSL "https://github.com/terraform-linters/tflint/releases/download/${TFLINT_VERSION}/tflint_linux_amd64.zip" \
+            -o /tmp/tflint.zip
+          unzip -o -q /tmp/tflint.zip -d /usr/local/bin tflint
+          tflint --version
       - name: Vérifier le formatage
         run: terraform fmt -check -recursive
       - name: Initialiser sans backend
@@ -41,6 +54,10 @@ jobs:
       - name: Valider la configuration
         working-directory: terraform
         run: terraform validate
+      - name: Initialiser TFLint
+        run: tflint --init --config="$GITHUB_WORKSPACE/.tflint.hcl"
+      - name: TFLint
+        run: tflint --config="$GITHUB_WORKSPACE/.tflint.hcl" --chdir=terraform
 
   kubernetes:
     name: Kubernetes
@@ -50,14 +67,56 @@ jobs:
       - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5
         with:
           version: ${{ env.KUBECTL_VERSION }}
-      - name: Construire les kustomizations
+      - name: Installer yq
+        run: |
+          curl -fsSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" \
+            -o /usr/local/bin/yq
+          chmod +x /usr/local/bin/yq
+          yq --version
+      - name: Installer kubeconform et kube-linter
+        run: |
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin kubeconform
+          curl -fsSL "https://github.com/stackrox/kube-linter/releases/download/${KUBE_LINTER_VERSION}/kube-linter-linux.tar.gz" \
+            | tar -xz -C /usr/local/bin kube-linter
+          kubeconform -v
+          kube-linter version
+      - name: Valider les manifestes
         run: |
           set -euo pipefail
+
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+
           for d in flux/infrastructure/controllers flux/infrastructure/configs flux/apps; do
+            name=$(basename "$d")
+
             echo "::group::kubectl kustomize $d"
-            kubectl kustomize "$d" >/dev/null
+            # kubeconform est strict : les métadonnées SOPS ne font pas partie
+            # du schéma Kubernetes. On les retire du rendu, sans déchiffrer.
+            kubectl kustomize "$d" | yq 'del(.sops)' > "$tmp/$name.yaml"
+            echo "::endgroup::"
+
+            echo "::group::kubeconform $d"
+            # Les schémas des CRD (Flux, Traefik, Longhorn, VictoriaMetrics)
+            # viennent de CRDs-catalog ; -ignore-missing-schemas évite un
+            # blocage si un CRD n'y est pas encore référencé.
+            kubeconform -strict -summary -kubernetes-version 1.37.0 \
+              -schema-location default \
+              -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/${CRDS_CATALOG_COMMIT}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+              -ignore-missing-schemas "$tmp/$name.yaml"
+            echo "::endgroup::"
+
+            echo "::group::kube-linter $d"
+            kube-linter lint "$tmp/$name.yaml"
             echo "::endgroup::"
           done
+
+  helm:
+    name: Helm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
           version: ${{ env.HELM_VERSION }}
@@ -134,6 +193,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
+      - name: Installer shellcheck
+        run: |
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
+            | tar -xJ -C /tmp
+          install -m 0755 "/tmp/shellcheck-${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
+      - name: Installer actionlint
+        run: |
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin actionlint
+          actionlint --version
       - name: Installer yamllint et ansible-lint
         run: |
           python -m pip install --upgrade pip
@@ -158,6 +228,10 @@ jobs:
             ansible/maintenance.yml \
             ansible/upgrade-k3s.yml \
             ansible/preflight.yml
+      - name: shellcheck
+        run: shellcheck deploy.sh logout.sh
+      - name: actionlint
+        run: actionlint
 
   secrets:
     name: Secrets
@@ -178,13 +252,16 @@ jobs:
             | tar -xz -C /usr/local/bin gitleaks
           gitleaks version
       - name: Vérifier le déchiffrement SOPS
-        # Les PR de forks n'ont pas accès aux secrets GitHub.
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if [ -z "${SOPS_AGE_KEY:-}" ]; then
+            if [ "${EVENT_NAME}" = "pull_request" ]; then
+              echo "::warning::SOPS_AGE_KEY absent : déchiffrement SOPS ignoré pour cette PR."
+              exit 0
+            fi
             echo "::error::Le secret GitHub SOPS_AGE_KEY n'est pas configuré."
             exit 1
           fi
