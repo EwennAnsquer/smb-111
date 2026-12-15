@@ -27,6 +27,10 @@ réplication) doit être alignée sur cette politique.
 Les snapshots etcd restent sur le disque racine des VM (30 Go, pas de disque
 dédié) : ils protègent d'une erreur de manipulation ou d'un reset du datastore,
 pas de la perte d'un nœud. **L'export hors site est la seule protection réelle.**
+Le répertoire actif est `/var/backups/k3s-etcd` ; l'ancien emplacement par
+défaut de K3s, `/var/lib/rancher/k3s/server/db/snapshots`, peut encore contenir
+des snapshots historiques à nettoyer manuellement (voir
+[Ancien répertoire de snapshots](#ancien-répertoire-de-snapshots)).
 
 ## Disponibilité des services critiques
 
@@ -198,6 +202,33 @@ sudo rclone --config /etc/rclone/rclone.conf copyto \
   minio:smb-111-etcd/etcd/<master>/<snapshot> \
   /var/backups/k3s-etcd/<snapshot>
 ```
+
+### Ancien répertoire de snapshots
+
+Avant la configuration de `etcd-snapshot-dir`, K3s écrivait ses snapshots dans
+`/var/lib/rancher/k3s/server/db/snapshots`. Ce répertoire n'est plus alimenté,
+mais le rôle `k3s_server` ne supprime pas les fichiers existants : ils peuvent
+encore occuper le disque. **Le nettoyage n'est pas automatisé.**
+
+1. vérifier qu'un snapshot récent existe dans le nouveau répertoire et que
+   l'export hors site a réussi :
+
+   ```bash
+   ssh root@<master> 'k3s etcd-snapshot list'
+   ssh root@<master> 'ls -lh /var/backups/k3s-etcd /var/lib/rancher/k3s/server/db/snapshots'
+   ```
+
+2. supprimer uniquement les fichiers de snapshots confirmés dans l'ancien
+   répertoire, un par un, sans jamais supprimer `/var/lib/rancher/k3s/server/db`
+   (qui contient le datastore etcd) :
+
+   ```bash
+   ssh root@<master> 'ls -1 /var/lib/rancher/k3s/server/db/snapshots/'
+   ssh root@<master> 'rm /var/lib/rancher/k3s/server/db/snapshots/<snapshot>'
+   ```
+
+3. contrôler ensuite que le nouveau répertoire contient bien les snapshots
+   attendus (rétention 14) et que le timer d'export reste actif.
 
 ## Chiffrement des secrets K3s
 

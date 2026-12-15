@@ -40,6 +40,20 @@ restreints par des NetworkPolicies. La matrice des flux, les exceptions
 (monitoring, Longhorn, Traefik, Tailscale) et les commandes de vérification sont
 décrites dans [docs/securite-reseau.md](docs/securite-reseau.md).
 
+### Dépendance DNS interne
+
+Le cluster dépend du DNS interne (`192.168.1.105` et `192.168.1.220`) pour :
+
+- `minio-backend.azby.fr` : state Terraform, backups Longhorn, export etcd et
+  sauvegarde des secrets ; `192.168.1.220` renvoie `NXDOMAIN` et une entrée
+  `hosts` est conservée dans `coredns-custom` ;
+- `acme-v02.api.letsencrypt.org` et `api.ovh.com` : émission des certificats
+  par cert-manager (ACME / API OVH).
+
+Une panne DNS provoque des `ImagePullBackOff`, des volumes Longhorn `degraded`
+et l'échec des certificats. Détails et vérifications :
+[docs/securite-reseau.md](docs/securite-reseau.md).
+
 ---
 
 ## 🛠️ OUTILS ET PRÉREQUIS
@@ -47,21 +61,23 @@ décrites dans [docs/securite-reseau.md](docs/securite-reseau.md).
 Avant de commencer, assurez-vous d'avoir installé les outils suivants sur votre machine d'administration (`devops`) :
 
 - **[Proxmox VE](https://www.proxmox.com/en/proxmox-virtual-environment/overview)** : Hyperviseur cible (accès réseau et compte administrateur requis).
-- **[Terraform](https://www.terraform.io/)** (>= 1.10) : Pour le provisioning des VMs (verrouillage natif du backend S3).
-- **[Ansible](https://www.ansible.com/)** : Pour le déploiement et l'automatisation du cluster.
-- **Collections Ansible** : `community.general` (ufw) et `community.sops` (déchiffrement des variables), versions épinglées dans `ansible/requirements.yml` (`13.2.0` et `2.4.0`) et installées par `deploy.sh` (accès réseau requis si elles sont absentes).
+- **[Terraform](https://www.terraform.io/)** (>= 1.10, CI sur `1.15.8`) : Pour le provisioning des VMs (verrouillage natif du backend S3).
+- **[Ansible](https://www.ansible.com/)** (validé avec `ansible-core` 2.21) : Pour le déploiement et l'automatisation du cluster.
+- **Collections Ansible** : `community.general` (ufw) et `community.sops` (déchiffrement des variables), versions épinglées dans `ansible/requirements.yml` (`13.5.1` et `2.5.1`) et installées par `deploy.sh` (accès réseau requis si elles sont absentes). Installation manuelle : `ansible-galaxy collection install -r ansible/requirements.yml`.
 - **[jq](https://jqlang.github.io/jq/)** : Vérification du plan Terraform avant application.
 - **`nc`** (`netcat-openbsd`) : Tests de connectivité réseau utilisés dans [docs/securite-reseau.md](docs/securite-reseau.md).
-- **[K3s](https://k3s.io/)** : Distribution Kubernetes légère.
-- **[kubectl](https://kubernetes.io/docs/tasks/tools/)** : CLI officielle de Kubernetes.
+- **[K3s](https://k3s.io/)** : Distribution Kubernetes légère, version épinglée `v1.37.2+k3s1` dans `ansible/group_vars/all.yml`.
+- **[kubectl](https://kubernetes.io/docs/tasks/tools/)** : CLI officielle de Kubernetes, alignée sur la version du cluster (écart maximal d'une mineure ; CI : `v1.36.3`).
 - **[k9s](https://k9scli.io/)** : Interface TUI pour gérer le cluster.
-- **[FluxCD](https://fluxcd.io/)** (CLI `flux`) : Outil de déploiement continu GitOps.
+- **[FluxCD](https://fluxcd.io/)** (CLI `flux`, version `2.10.1` via `flux_version`) : Outil de déploiement continu GitOps.
 - **[SOPS](https://github.com/getsops/sops)** : Outil de chiffrement de fichiers de configuration (YAML, JSON).
 - **[age](https://github.com/FiloSottile/age)** : Outil de chiffrement à clé publique utilisé par SOPS.
 - **[pre-commit](https://pre-commit.com/)** et **[gitleaks](https://github.com/gitleaks/gitleaks)** : Contrôle des secrets avant chaque commit (voir étape 4).
 - **[kubelogin](https://github.com/int128/kubelogin)** (plugin `kubectl oidc-login`) : Uniquement pour l'accès au cluster avec authentification OIDC (voir étape 7).
 - Un compte **[GitHub](https://github.com/)** avec un token d'accès personnel (PAT) pour FluxCD.
 - Un nom de domaine géré chez **[OVH](https://www.ovh.com/)** pour la génération automatique de certificats SSL Let's Encrypt (DNS-01).
+
+- **Backend Terraform** : `terraform/backend.hcl` (copié depuis `terraform/backend.hcl.example`) et les variables `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, requis par `deploy.sh` ; voir [Backend Terraform distant](#backend-terraform-distant).
 
 **Prérequis sur les nœuds** (normalement gérés par le playbook Ansible) : `open-iscsi` (service `iscsid` actif) et `nfs-common`, nécessaires à Longhorn.
 
@@ -102,15 +118,15 @@ Pour que Terraform et Ansible puissent configurer les VMs via Cloud-Init et SSH,
 
 ### 1. Vérifier ou créer votre clé SSH sur la machine `devops`
 ```bash
-ls -la ~/.ssh/id_ed25519.pub
+ls -la ~/.ssh/smb-111.pub
 ```
 Si vous n'en avez pas, générez une nouvelle paire de clés :
 ```bash
-ssh-keygen -t ed25519 -C "admin-smb111"
+ssh-keygen -t ed25519 -f ~/.ssh/smb-111 -C "admin-smb111"
 ```
 
 ### 2. Ajouter la clé sur l'environnement Proxmox
-- Copiez le contenu de votre clé publique (`cat ~/.ssh/id_ed25519.pub`).
+- Copiez le contenu de votre clé publique (`cat ~/.ssh/smb-111.pub`).
 - Sur l'interface Proxmox VE, rendez-vous dans **Datacenter** -> **Users** -> sélectionnez votre utilisateur -> **Edit** -> collez votre clé dans le champ **SSH Public Key**.
 
 ### 3. Variables SSH utilisées par Terraform
@@ -122,7 +138,7 @@ Terraform n'embarque aucun secret SSH : les deux variables ci-dessous sont des c
 | `ssh_private_key_path` | `~/.ssh/smb-111` | Clé privée du provider Proxmox (`ssh.private_key`) et chemin `ansible_ssh_private_key_file` écrit dans `ansible/inventory.ini`. |
 | `ssh_public_key_path` | `~/.ssh/smb-111.pub` | Clé publique injectée par cloud-init dans le compte `debian` des VMs. |
 
-La clé publique doit correspondre à la clé privée et être autorisée sur l'environnement Proxmox. Les exemples ci-dessus utilisent `id_ed25519` : si vous conservez ce nom, renseignez les deux variables ; sinon, adaptez les chemins vers `~/.ssh/smb-111` et `~/.ssh/smb-111.pub`.
+La clé publique doit correspondre à la clé privée et être autorisée sur l'environnement Proxmox. Les exemples ci-dessus utilisent les chemins par défaut (`~/.ssh/smb-111` et `~/.ssh/smb-111.pub`) ; si vous utilisez une autre paire, renseignez `ssh_private_key_path` et `ssh_public_key_path` dans `terraform/terraform.tfvars.json` ou via `TF_VAR_*`.
 
 ---
 
@@ -587,7 +603,7 @@ Le script supprime le cache `~/.kube/cache/oidc-login` ; la prochaine commande k
 ## 💾 SAUVEGARDES ET RESTAURATION
 
 - **Longhorn** : RecurringJob `daily-backup` à 02:00 sur tous les volumes du groupe `default`, 14 backups quotidiens incrémentaux par volume vers la cible S3 MinIO.
-- **etcd** : snapshot automatique à 03:00 sur chaque master (14 conservés dans `/var/backups/k3s-etcd`), export hors site automatisé à 03:30 par le rôle Ansible `etcd_offsite` (`rclone` vers le bucket MinIO `smb-111-etcd`, rétention 30 jours).
+- **etcd** : snapshot automatique à 03:00 sur chaque master (14 conservés dans `/var/backups/k3s-etcd`), export hors site automatisé à 03:30 par le rôle Ansible `etcd_offsite` (`rclone` vers le bucket MinIO `smb-111-etcd`, rétention 30 jours) une fois le rôle déployé. L'ancien répertoire `/var/lib/rancher/k3s/server/db/snapshots` peut encore contenir des snapshots historiques : son nettoyage est **manuel** (voir [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md#ancien-répertoire-de-snapshots)).
 - **Secrets Kubernetes** : chiffrés au repos dans etcd (`secrets-encryption: true`, AES-CBC). La clé `encryption-config.json` est sauvegardée avec le jeton etcd dans le coffre hors ligne, jamais dans le bucket des snapshots ; sans elle, un snapshot ne permet pas de relire les Secrets. Activation, rotation et restauration : [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md).
 - Identifiants du bucket etcd dans `ansible/group_vars/secrets.enc.yml` (SOPS), jamais en clair dans le dépôt.
 - Alertes de sauvegarde dans le groupe `smb-111.backups` : `LonghornBackupFailed`,

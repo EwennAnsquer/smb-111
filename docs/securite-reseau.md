@@ -160,18 +160,27 @@ Les nœuds utilisent systemd-resolved. `resolv-conf:
 et agent) pour que kubelet et CoreDNS n'héritent jamais du stub
 `127.0.0.53`. Les résolveurs réels sont `192.168.1.105` et `192.168.1.220`.
 
-### Dépendance MinIO
+### Dépendance DNS interne (MinIO, OVH, ACME)
 
-`minio-backend.azby.fr` est utilisé par le backend Terraform et les backups
-Longhorn. `192.168.1.105` publie l'enregistrement, mais `192.168.1.220`
-renvoie `NXDOMAIN` ; une entrée `hosts` est donc conservée dans
-`coredns-custom` pour éviter un échec intermittent selon l'upstream choisi.
-Si MinIO change d'IP, mettre à jour cette entrée **et** le DNS interne, puis
-retirer l'entrée dès que tous les résolveurs publient le nom.
+Le cluster dépend du DNS interne (`192.168.1.105` et `192.168.1.220`) pour
+plusieurs usages critiques :
+
+- **MinIO** : `minio-backend.azby.fr` est utilisé par le backend Terraform, les
+  backups Longhorn, l'export etcd et la sauvegarde des secrets.
+  `192.168.1.105` publie l'enregistrement, mais `192.168.1.220` renvoie
+  `NXDOMAIN` ; une entrée `hosts` est donc conservée dans `coredns-custom` pour
+  éviter un échec intermittent selon l'upstream choisi. Si MinIO change d'IP,
+  mettre à jour cette entrée **et** le DNS interne, puis retirer l'entrée dès
+  que tous les résolveurs publient le nom.
+- **OVH / ACME** : cert-manager doit résoudre
+  `acme-v02.api.letsencrypt.org` et `api.ovh.com` depuis ses pods pour les
+  challenges DNS-01 et la mise à jour des enregistrements chez OVH. Aucune
+  entrée `hosts` ne couvre ces noms : une panne DNS bloque l'émission et le
+  renouvellement des certificats.
 
 Une panne DNS se propage en cascade : `ImagePullBackOff` sur Longhorn, volumes
-`degraded`, puis blocage de `infra-configs`/`apps`. L'alerte
-`CoreDNSServfailRateHigh` couvre ce cas.
+`degraded`, échec des certificats, puis blocage de `infra-configs`/`apps`.
+L'alerte `CoreDNSServfailRateHigh` couvre ce cas.
 
 Vérification :
 
@@ -179,7 +188,7 @@ Vérification :
 kubectl -n kube-system get cm coredns -o jsonpath='{.data.Corefile}'
 kubectl -n kube-system get cm coredns-custom -o yaml
 kubectl -n default run dnstest --rm -it --restart=Never --image=nicolaka/netshoot -- \
-  sh -c 'nslookup charts.longhorn.io; nslookup minio-backend.azby.fr'
+  sh -c 'nslookup charts.longhorn.io; nslookup minio-backend.azby.fr; nslookup acme-v02.api.letsencrypt.org; nslookup api.ovh.com'
 ```
 
 Lors d'une migration depuis un ConfigMap `coredns` géré par Flux, appliquer
