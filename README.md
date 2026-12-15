@@ -215,6 +215,21 @@ Renovate **ouvre des PR mais ne merge jamais** (`automerge` et `platformAutomerg
 
 Les mises à jour mineures des autres composants sont regroupées dans « mises à jour mineures (non critiques) » ; les majeures restent soumises à approbation. Les alertes de vulnérabilité (`vulnerabilityAlerts`) restent actives et ignorent l'approbation et le délai de stabilisation : un correctif de sécurité n'attend pas. `gotk-components.yaml` reste géré manuellement et n'est pas proposé par Renovate.
 
+#### Images épinglées par digest
+
+Les images d'infrastructure des manifestes Flux sont épinglées par digest d'index (`tag@sha256:…`) : un tag republié ne peut donc pas changer le contenu réellement déployé. Le tag reste présent pour la lisibilité, et Renovate met à jour le tag **et** le digest ensemble (le manager `kubernetes` couvre `/flux/**`).
+
+Pour retrouver le digest d'une image (index multi-arch, donc valable amd64 et arm64) :
+
+```bash
+docker buildx imagetools inspect lldap/lldap:v0.6.3 | grep '^Digest'
+# ou : skopeo inspect --format '{{.Digest}}' docker://lldap/lldap:v0.6.3
+```
+
+Lors d'une mise à jour manuelle, remplacer **le tag et le digest dans le même commit**. Un digest qui ne correspond pas au tag fait échouer le tirage (`ImagePullBackOff`) : contrôler le rendu (`helm template`, `kubectl kustomize`) avant de merger.
+
+La CLI Flux n'est plus installée par `curl | bash` : le rôle `flux_bootstrap` télécharge `flux_<version>_linux_<arch>.tar.gz`, vérifie son SHA-256 contre le fichier `flux_<version>_checksums.txt` publié par la release, puis installe le binaire. Échouer sur une empreinte absente ou incorrecte est volontaire. Seul `flux_version` (`ansible/group_vars/all.yml`) est à mettre à jour.
+
 #### Ordre de mise à jour
 
 Mettre à jour **un composant à la fois**, dans cet ordre :

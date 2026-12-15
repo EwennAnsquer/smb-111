@@ -17,7 +17,8 @@ spec:
       type: RuntimeDefault
   containers:
     - name: check
-      image: busybox:1.38.0
+      # busybox:1.38.0 épinglé par digest (index multi-arch).
+      image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
       # l'appli répond et son stockage (Redis) est joignable
       command: ["wget", "-qO-", "http://{{ include "quinzo.fullname" . }}:{{ .Values.service.port }}/readyz"]
       securityContext:

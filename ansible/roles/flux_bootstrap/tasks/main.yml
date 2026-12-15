@@ -6,14 +6,28 @@
   changed_when: false
   check_mode: false
 
-- name: "Télécharger et installer la CLI Flux {{ flux_version }}"  # noqa: command-instead-of-module
-  ansible.builtin.shell: |
-    set -o pipefail
-    curl -s {{ flux_bootstrap_install_url }} | FLUX_VERSION={{ flux_version }} bash
-  args:
-    executable: /bin/bash
-  changed_when: true
+- name: "Télécharger l'archive de la CLI Flux (checksum publié) v{{ flux_version }}"
+  ansible.builtin.get_url:
+    url: "{{ flux_bootstrap_cli_url }}"
+    dest: "{{ flux_bootstrap_cli_archive }}"
+    checksum: "sha256:{{ flux_bootstrap_cli_checksums_url }}"
+    mode: "0600"
   when: flux_bootstrap_cli_check.rc != 0 or (flux_version not in flux_bootstrap_cli_check.stdout)
+
+- name: "Installer la CLI Flux {{ flux_version }}"
+  ansible.builtin.unarchive:
+    src: "{{ flux_bootstrap_cli_archive }}"
+    dest: "{{ flux_bootstrap_cli_dest }}/"
+    remote_src: true
+    include:
+      - flux
+  become: true
+  when: flux_bootstrap_cli_check.rc != 0 or (flux_version not in flux_bootstrap_cli_check.stdout)
+
+- name: Supprimer l'archive de la CLI Flux téléchargée
+  ansible.builtin.file:
+    path: "{{ flux_bootstrap_cli_archive }}"
+    state: absent
 
 - name: Déploiement de Flux sur le cluster
   environment:

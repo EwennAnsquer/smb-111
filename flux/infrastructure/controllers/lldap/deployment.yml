@@ -31,8 +31,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: lldap
-          # Image officielle épinglée. Mettre à jour le tag via Renovate.
-          image: lldap/lldap:v0.6.3
+          # Image officielle épinglée par digest (index multi-arch). Renovate
+          # met à jour le tag et le digest ensemble.
+          image: lldap/lldap:v0.6.3@sha256:2a8454b668c1aba7157e832eab0e242e1e7eb5fb7591d7e7774ba05286511ca8
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

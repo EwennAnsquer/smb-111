@@ -1,7 +1,17 @@
 ---
 flux_bootstrap_kubeconfig: /etc/rancher/k3s/k3s.yaml
 flux_bootstrap_namespace: flux-system
-flux_bootstrap_install_url: https://fluxcd.io/install.sh
+
+# Téléchargement vérifié de la CLI Flux : l'archive est comparée au fichier de
+# sommes SHA-256 publié par la release. get_url échoue si l'empreinte est
+# absente ou ne correspond pas. Mettre à jour flux_version (group_vars/all.yml)
+# suffit : les URL en découlent.
+flux_bootstrap_cli_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'arm'}.get(ansible_architecture, 'amd64') }}"
+flux_bootstrap_cli_release_url: "https://github.com/fluxcd/flux2/releases/download/v{{ flux_version }}"
+flux_bootstrap_cli_url: "{{ flux_bootstrap_cli_release_url }}/flux_{{ flux_version }}_linux_{{ flux_bootstrap_cli_arch }}.tar.gz"
+flux_bootstrap_cli_checksums_url: "{{ flux_bootstrap_cli_release_url }}/flux_{{ flux_version }}_checksums.txt"
+flux_bootstrap_cli_archive: "/tmp/flux_{{ flux_version }}_linux_{{ flux_bootstrap_cli_arch }}.tar.gz"
+flux_bootstrap_cli_dest: /usr/local/bin
 
 # Restauration des clés OIDC depuis une sauvegarde (répertoire 0600 sur le
 # master, contenant oidc.jwks.rsa.4096.pem et
