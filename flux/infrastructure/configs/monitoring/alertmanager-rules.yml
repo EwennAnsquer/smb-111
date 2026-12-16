@@ -115,7 +115,7 @@ spec:
             severity: critical
           annotations:
             summary: "Backup Longhorn en erreur : {{ $labels.volume }}"
-            description: "Un Backup du volume {{ $labels.volume }} est passé en erreur (état 4). Vérifier la cible S3 et le RecurringJob daily-backup."
+            description: "Un Backup du volume {{ $labels.volume }} est passé en erreur (état 4). Vérifier la cible NFS tank-backups sur pve et le RecurringJob daily-backup."
 
         # Le backup quotidien tourne à 02:00 : 26 h laissent une exécution de marge.
         # Un volume jamais sauvegardé (last_backup_at = 0) déclenche aussi l'alerte.
@@ -140,7 +140,7 @@ spec:
             severity: warning
           annotations:
             summary: "Volume Longhorn jamais sauvegardé : {{ $labels.pvc_namespace }}/{{ $labels.pvc }}"
-            description: "Aucune métrique de dernier backup n'existe pour le volume {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}). Vérifier que le RecurringJob daily-backup s'applique bien à ce volume et que la cible S3 est joignable."
+            description: "Aucune métrique de dernier backup n'existe pour le volume {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}). Vérifier que le RecurringJob daily-backup s'applique bien à ce volume et que la cible NFS tank-backups sur pve est joignable."
 
         # La cible de backup expose une condition unavailable (1 = cible indisponible).
         - alert: LonghornBackupTargetUnavailable
@@ -150,7 +150,7 @@ spec:
             severity: critical
           annotations:
             summary: "Cible de backup Longhorn indisponible : {{ $labels.backup_target }}"
-            description: "La cible de backup {{ $labels.backup_target }} est indisponible depuis plus de 10 minutes (raison : {{ $labels.condition_reason }}). Vérifier MinIO, le secret minio-backup-secret et la connectivité S3."
+            description: "La cible de backup {{ $labels.backup_target }} est indisponible depuis plus de 10 minutes (raison : {{ $labels.condition_reason }}). Vérifier le partage NFS tank-backups sur pve (192.168.1.240) et sa connectivité."
 
         # Garde-fou : métriques Longhorn absentes ou collecteur arrêté.
         - alert: LonghornBackupMetricsMissing
@@ -180,7 +180,7 @@ spec:
             severity: critical
           annotations:
             summary: "Échec de l'export etcd hors site : {{ $labels.instance }}"
-            description: "Le dernier export rclone vers MinIO a échoué sur {{ $labels.instance }}. Vérifier journalctl -u etcd-offsite-export.service et l'accès à minio-backend.azby.fr."
+            description: "Le dernier export rclone vers tank-backups (pve) a échoué sur {{ $labels.instance }}. Vérifier journalctl -u etcd-offsite-export.service et l'accès au partage NFS 192.168.1.240:/tank/backups."
 
         - alert: EtcdOffsiteExportTooOld
           expr: time() - max by (instance) (etcd_offsite_export_last_success_timestamp_seconds) > 26 * 3600
@@ -189,7 +189,7 @@ spec:
             severity: warning
           annotations:
             summary: "Pas d'export etcd réussi depuis >26 h : {{ $labels.instance }}"
-            description: "Le timer etcd-offsite-export.timer n'a pas réussi à exporter le snapshot etcd de {{ $labels.instance }} depuis plus de 26 h (timer arrêté, credentials invalides ou MinIO injoignable)."
+            description: "Le timer etcd-offsite-export.timer n'a pas réussi à exporter le snapshot etcd de {{ $labels.instance }} depuis plus de 26 h (timer arrêté ou partage NFS tank-backups sur pve injoignable)."
 
         # Le rôle etcd_offsite écrit la date du snapshot local dans le collecteur
         # textfile de node-exporter. Sans cette série, EtcdSnapshotTooOld est muette.

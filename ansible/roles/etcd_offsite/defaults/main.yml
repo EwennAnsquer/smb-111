@@ -1,5 +1,6 @@
 ---
-# Rôle etcd_offsite : export quotidien des snapshots etcd vers MinIO.
+# Rôle etcd_offsite : export quotidien des snapshots etcd vers le partage
+# NFS tank-backups hébergé sur pve (192.168.1.240:/tank/backups).
 #
 # Les snapshots K3s ne sont pas compressés : ce sont des fichiers BoltDB bruts,
 # sans extension. Le filtre rclone porte donc sur "etcd-snapshot-*" et non sur
@@ -19,10 +20,9 @@ etcd_offsite_etcdutl_cache: /var/cache/etcdutl
 etcd_offsite_etcdutl_dir: "/opt/etcd-v{{ etcd_offsite_etcdutl_version }}"
 etcd_offsite_etcdutl_bin: /usr/local/bin/etcdutl
 
-# Remote rclone (les identifiants viennent de group_vars/secrets.enc.yml).
-etcd_offsite_remote: minio
-etcd_offsite_config_dir: /etc/rclone
-etcd_offsite_config_file: "{{ etcd_offsite_config_dir }}/rclone.conf"
+# Partage NFS monté par le rôle backup_mount (tank-backups sur pve).
+etcd_offsite_backup_mount: "{{ backup_nfs_mount_path }}"
+etcd_offsite_remote_subdir: etcd
 etcd_offsite_cache_dir: /var/cache/rclone
 etcd_offsite_log_file: /var/log/rclone-etcd.log
 # Rétention distante, plus longue que la rétention locale (14 snapshots).

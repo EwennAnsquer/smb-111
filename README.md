@@ -1,8 +1,8 @@
 # Projet SMB-111 — Déploiement d'un Cluster K3s sur Proxmox VE
 
-Ce projet provisionne automatiquement des machines virtuelles sur **n'importe quel hyperviseur Proxmox VE** avec **Terraform**, puis configure un cluster **K3s** et **FluxCD** via **Ansible**. Flux déploie ensuite toute la stack d'infrastructure (ingress, certificats, SSO, stockage, monitoring) en GitOps.
+Ce projet provisionne automatiquement des machines virtuelles sur **plusieurs hôtes Proxmox VE indépendants** avec **Terraform**, puis configure un cluster **K3s** et **FluxCD** via **Ansible**. Flux déploie ensuite toute la stack d'infrastructure (ingress, certificats, SSO, stockage, monitoring) en GitOps.
 
-Les secrets de configuration (variables Terraform, secrets Ansible et Kubernetes) sont chiffrés avec **SOPS** et **age**, ce qui permet de les stocker en toute sécurité dans le dépôt Git. Les secrets générés au runtime (`authelia-oidc`, `sops-age`) ne sont pas versionnés : ils sont sauvegardés chiffrés vers un coffre séparé (voir `docs/sauvegardes-restauration.md`).
+Les secrets de configuration (variables Terraform, secrets Ansible et Kubernetes) sont chiffrés avec **SOPS** et **age**, ce qui permet de les stocker en toute sécurité dans le dépôt Git. Les secrets générés au runtime (`authelia-oidc`, `sops-age`) ne sont pas versionnés : ils sont sauvegardés chiffrés sur le partage NFS `tank-backups` hébergé par l'hôte Proxmox `pve` (voir `docs/sauvegardes-restauration.md`).
 
 ---
 
@@ -42,13 +42,17 @@ décrites dans [docs/securite-reseau.md](docs/securite-reseau.md).
 
 ### Dépendance DNS interne
 
-Le cluster dépend du DNS interne (`192.168.1.105` et `192.168.1.220`) pour :
+Le cluster utilise le DNS interne (`192.168.1.105` et `192.168.1.220`) comme
+résolveurs pour :
 
-- `minio-backend.azby.fr` : state Terraform, backups Longhorn, export etcd et
-  sauvegarde des secrets ; `192.168.1.220` renvoie `NXDOMAIN` et une entrée
-  `hosts` est conservée dans `coredns-custom` ;
 - `acme-v02.api.letsencrypt.org` et `api.ovh.com` : émission des certificats
-  par cert-manager (ACME / API OVH).
+  par cert-manager (ACME / API OVH) ;
+- les images et charts tirés depuis Internet par Kubernetes, Flux et Helm.
+
+Les sauvegardes n'utilisent plus MinIO ni de nom DNS dédié : Longhorn, l'export
+etcd et la sauvegarde des secrets écrivent directement sur le partage NFS
+`192.168.1.240:/tank/backups` (pool ZFS `tank/backups` de `pve`). Aucun
+`coredns-custom` n'est déployé.
 
 Une panne DNS provoque des `ImagePullBackOff`, des volumes Longhorn `degraded`
 et l'échec des certificats. Détails et vérifications :
@@ -61,7 +65,7 @@ et l'échec des certificats. Détails et vérifications :
 Avant de commencer, assurez-vous d'avoir installé les outils suivants sur votre machine d'administration (`devops`) :
 
 - **[Proxmox VE](https://www.proxmox.com/en/proxmox-virtual-environment/overview)** : Hyperviseur cible (accès réseau et compte administrateur requis).
-- **[Terraform](https://www.terraform.io/)** (>= 1.10, CI sur `1.17.2`) : Pour le provisioning des VMs (verrouillage natif du backend S3).
+- **[Terraform](https://www.terraform.io/)** (>= 1.10, CI sur `1.17.2`) : Pour le provisioning des VMs (state local dans `terraform/terraform.tfstate`).
 - **[Ansible](https://www.ansible.com/)** (validé avec `ansible-core` 2.21) : Pour le déploiement et l'automatisation du cluster.
 - **Collections Ansible** : `community.general` (ufw) et `community.sops` (déchiffrement des variables), versions épinglées dans `ansible/requirements.yml` (`13.5.1` et `2.5.1`) et installées par `deploy.sh` (accès réseau requis si elles sont absentes). Installation manuelle : `ansible-galaxy collection install -r ansible/requirements.yml`.
 - **[jq](https://jqlang.github.io/jq/)** : Vérification du plan Terraform avant application.
@@ -77,7 +81,7 @@ Avant de commencer, assurez-vous d'avoir installé les outils suivants sur votre
 - Un compte **[GitHub](https://github.com/)** avec un token d'accès personnel (PAT) pour FluxCD.
 - Un nom de domaine géré chez **[OVH](https://www.ovh.com/)** pour la génération automatique de certificats SSL Let's Encrypt (DNS-01).
 
-- **Backend Terraform** : `terraform/backend.hcl` (copié depuis `terraform/backend.hcl.example`) et les variables `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, requis par `deploy.sh` ; voir [Backend Terraform distant](#backend-terraform-distant).
+- **State Terraform** : aucun backend distant n'est requis. Le state est conservé localement dans `terraform/terraform.tfstate` (ignoré par Git, permissions `0600`) et sauvegardé avant toute opération sensible ; voir [State Terraform local](#state-terraform-local).
 
 **Prérequis sur les nœuds** (normalement gérés par le playbook Ansible) : `open-iscsi` (service `iscsid` actif) et `nfs-common`, nécessaires à Longhorn.
 
@@ -114,7 +118,7 @@ La procédure de sauvegarde et de restauration est décrite dans
 
 ## 🔑 ÉTAPE 2 : Configuration des clés SSH sur Proxmox
 
-Pour que Terraform et Ansible puissent configurer les VMs via Cloud-Init et SSH, une clé SSH publique doit être présente sur l'hyperviseur Proxmox cible.
+Pour que Terraform et Ansible puissent configurer les VMs via Cloud-Init et SSH, une clé SSH publique doit être présente sur **chacun des trois hôtes Proxmox VE indépendants** (`dell`, `asus`, `pve`).
 
 ### 1. Vérifier ou créer votre clé SSH sur la machine `devops`
 ```bash
@@ -138,21 +142,31 @@ Terraform n'embarque aucun secret SSH : les deux variables ci-dessous sont des c
 | `ssh_private_key_path` | `~/.ssh/smb-111` | Clé privée du provider Proxmox (`ssh.private_key`) et chemin `ansible_ssh_private_key_file` écrit dans `ansible/inventory.ini`. |
 | `ssh_public_key_path` | `~/.ssh/smb-111.pub` | Clé publique injectée par cloud-init dans le compte `debian` des VMs. |
 
-La clé publique doit correspondre à la clé privée et être autorisée sur l'environnement Proxmox. Les exemples ci-dessus utilisent les chemins par défaut (`~/.ssh/smb-111` et `~/.ssh/smb-111.pub`) ; si vous utilisez une autre paire, renseignez `ssh_private_key_path` et `ssh_public_key_path` dans `terraform/terraform.tfvars.json` ou via `TF_VAR_*`.
+La clé publique doit correspondre à la clé privée et être autorisée sur chaque hôte Proxmox. Les exemples ci-dessus utilisent les chemins par défaut (`~/.ssh/smb-111` et `~/.ssh/smb-111.pub`) ; si vous utilisez une autre paire, renseignez `ssh_private_key_path` et `ssh_public_key_path` dans `terraform/terraform.tfvars.json` ou via `TF_VAR_*`.
 
 ---
 
 ## 🎟️ ÉTAPE 3 : Token API Proxmox
 
-Pour permettre à Terraform de communiquer avec Proxmox :
+Chaque hôte Proxmox indépendant possède son propre token API et son propre endpoint. Les hôtes configurés dans `terraform/terraform.tfvars.json` sont :
 
-1. Connectez-vous à l'interface Web de votre serveur Proxmox.
+| Clé logique | Nœud Proxmox | Endpoint |
+|---|---|---|
+| `dell` | `dell-optiplex-3000-micro` | `https://192.168.1.200:8006` |
+| `asus` | `asus-x540la` | `https://192.168.1.150:8006` |
+| `pve` | `pve` | `https://192.168.1.240:8006` |
+
+Les certificats Proxmox étant auto-signés, `insecure = true` est activé pour ces endpoints directs. Si vous mettez en place des noms DNS et des certificats de confiance, repassez `insecure` à `false`.
+
+Sur **chaque** hôte :
+
+1. Connectez-vous à l'interface Web Proxmox.
 2. Allez dans **Datacenter** -> **Permissions** -> **API Tokens**.
 3. Cliquez sur **Add** :
    - Sélectionnez votre utilisateur.
-   - Entrez un **Token ID** (ex: `terraform`).
+   - Entrez un **Token ID** (ex: `smb-111`).
    - **Décochez impérativement** la case **"Privilege Separation"**.
-4. Le token et les identifiants requis sont déjà chiffrés dans le fichier `terraform/secrets.enc.tfvars.json`.
+4. Les tokens sont stockés chiffrés dans `terraform/secrets.enc.tfvars.json` sous forme de map `proxmox_api_tokens`, avec les mêmes clés logiques que `proxmox_hosts` (`dell`, `asus`, `pve`), au format `user@realm!tokenid=secret`.
 
 ---
 
@@ -160,10 +174,10 @@ Pour permettre à Terraform de communiquer avec Proxmox :
 
 Les secrets de configuration sont versionnés directement dans le dépôt sous forme chiffrée. **Aucun fichier de modèle `.example` n'est nécessaire.**
 
-Les secrets générés par le cluster (`authelia-oidc`, `sops-age`) ne peuvent pas être versionnés : ils sont exportés chaque nuit par le rôle `secrets_backup`, chiffrés avec la clé age de secours et stockés dans un bucket séparé. Leur restauration est décrite dans `docs/sauvegardes-restauration.md`.
+Les secrets générés par le cluster (`authelia-oidc`, `sops-age`) ne peuvent pas être versionnés : ils sont exportés chaque nuit par le rôle `secrets_backup`, chiffrés avec la clé age de secours et copiés sur le partage NFS `tank-backups` de `pve` (`/tank/backups/secrets/k8s/`). Leur restauration est décrite dans `docs/sauvegardes-restauration.md`.
 
 ### Fichiers de secrets du projet :
-- **Terraform :** `terraform/secrets.enc.tfvars.json` (Contient le token API Proxmox et les accès).
+- **Terraform :** `terraform/secrets.enc.tfvars.json` (Contient les tokens API Proxmox par hôte et les accès).
 - **Ansible :** `ansible/group_vars/secrets.enc.yml` (Contient le token GitHub pour FluxCD).
 - **Kubernetes / Flux :** Les secrets Kubernetes (identifiants OVH pour cert-manager, secrets Authelia, etc.) sont chiffrés avec SOPS dans le répertoire `flux/` et déchiffrés par Flux au moment de l'application.
 
@@ -355,8 +369,11 @@ une nouvelle clé primaire, puis reprendre la procédure ci-dessus. Ne jamais
 supprimer la clé escrow après une rotation : elle reste le destinataire de
 secours.
 
-La rotation des identifiants MinIO (`minio-backup-secret`, `minio_etcd_*`,
-`minio_secrets_*`) est décrite dans `docs/sauvegardes-restauration.md`.
+Les sauvegardes n'utilisent plus d'identifiants MinIO/S3 : Longhorn monte la
+cible NFS `tank-backups` sans secret, et les rôles Ansible écrivent sur le
+montage `/mnt/backups`. Seules la clé age primaire et la clé escrow doivent
+être conservées et tournées selon les procédures ci-dessus et dans
+`docs/sauvegardes-restauration.md`.
 
 ### Visibilité du dépôt et rotation des jetons
 
@@ -376,49 +393,39 @@ Le script `deploy.sh` vérifie que l'arbre Git est propre et synchronisé avec G
 
 Flux déploie depuis GitHub : si l'arbre Git contient des modifications non poussées, le script s'arrête. Commitez et poussez vos changements, ou relancez avec `ALLOW_DIRTY=1` en sachant que ces changements locaux ne seront **pas** appliqués par Flux.
 
-### Backend Terraform distant
+### State Terraform local
 
-Le state Terraform est stocké dans le bucket MinIO `smb-111-terraform-state` (`https://minio-backend.azby.fr`, versioning activé) avec verrouillage natif (`use_lockfile`). La configuration du bucket reste hors dépôt :
+Le backend S3/MinIO a été abandonné (MinIO n'est plus disponible). Le state
+Terraform est stocké localement dans `terraform/terraform.tfstate`, ignoré par
+Git (`terraform/.gitignore`) et créé par `deploy.sh` via
+`terraform init -input=false`.
 
-```bash
-cp terraform/backend.hcl.example terraform/backend.hcl
-# Adapter bucket/endpoint si nécessaire
-export AWS_ACCESS_KEY_ID=...
-export AWS_SECRET_ACCESS_KEY=...
-```
-
-En cas de nouvelle migration depuis un state local, sauvegarder puis migrer :
+Le state peut contenir des valeurs sensibles même lorsque les secrets sont
+fournis par `secrets.enc.tfvars.json` : le conserver sur un poste de confiance,
+avec des permissions `0600`, et **jamais dans Git**. Avant toute opération
+sensible (mise à jour, rebuild, changement de provider), en conserver une copie
+hors dépôt :
 
 ```bash
 cd terraform
-cp terraform.tfstate "terraform.tfstate.bak-$(date +%F)"
-terraform init -migrate-state -backend-config=backend.hcl
+install -m 0600 "terraform.tfstate" \
+  "/root/backups/smb-111-terraform-state-$(date +%F)/terraform.tfstate"
 terraform state list
 ```
 
-Le state local n'est supprimé qu'après vérification. Les applications utilisent `-lock-timeout=5m` pour attendre un verrou concurrent. `deploy.sh` refuse désormais un plan qui supprime des ressources, sauf avec `ALLOW_DESTRUCTIVE_PLAN=1`.
+Les applications utilisent `-lock-timeout=5m` pour attendre un verrou concurrent.
+`deploy.sh` refuse un plan qui supprime des ressources, sauf avec
+`ALLOW_DESTRUCTIVE_PLAN=1`.
 
-#### Protection du bucket
-
-Le bucket doit rester privé et versionné. Ces opérations se font hors Terraform, avec un alias `mc` configuré (ne jamais coller d'identifiants dans le dépôt) :
-
-```bash
-mc version enable <alias>/smb-111-terraform-state
-mc anonymous set none <alias>/smb-111-terraform-state
-mc version info <alias>/smb-111-terraform-state
-```
-
-Le versioning permet de restaurer une version antérieure du state en cas d'écrasement ou de suppression accidentelle. Le chiffrement côté serveur ne doit être activé que si le backend l'expose : SSE-S3 via `encrypt = true`, ou SSE-KMS via `kms_key_id`. MinIO AIStor Free refuse SSE-S3, auquel cas le state reste protégé par le chiffrement du volume MinIO, une policy strictement privée et le versioning. Le state peut contenir des valeurs sensibles même lorsque les secrets sont fournis par `secrets.enc.tfvars.json` : restreindre les accès au bucket et conserver l'endpoint en HTTPS.
-
-> ⚠️ Le premier plan après le changement d'image Debian remplace le fichier téléchargé (et, selon l'état, les disques) : le fichier est recréé à partir de la nouvelle URL datée. Ne lancez pas `deploy.sh` avant le rebuild prévu ; le garde-fou bloque l'application par défaut.
+> ⚠️ Un changement d'image Debian remplace le fichier téléchargé (et, selon l'état, les disques) : le fichier est recréé à partir de la nouvelle URL datée. Le garde-fou de `deploy.sh` bloque par défaut tout plan destructif ; ne le contournez qu'après sauvegarde et validation du rebuild.
 
 ### Durcissement Terraform
 
 #### Protection contre la destruction
 
-Les VMs sont protégées par `lifecycle { prevent_destroy = true }` dans `terraform/main.tf`. Les disques étant des blocs `disk` imbriqués dans la VM, cette protection couvre aussi les disques : Terraform refuse tout plan qui détruirait ou remplacerait une VM. Elle ne protège pas d'une suppression manuelle dans Proxmox (`qm destroy`) ni d'une perte du state : conserver le versioning et les sauvegardes du bucket.
+Les VMs sont protégées par `lifecycle { prevent_destroy = true }` dans `terraform/main.tf` (`proxmox_virtual_environment_vm.k3s_nodes` pour `dell`, `.k3s_nodes_asus` pour `asus` et `.k3s_nodes_pve` pour `pve`). Les disques étant des blocs `disk` imbriqués dans la VM, cette protection couvre aussi les disques : Terraform refuse tout plan qui détruirait ou remplacerait une VM. Elle ne protège pas d'une suppression manuelle dans Proxmox (`qm destroy`) ni d'une perte du state : conserver les sauvegardes hors dépôt du state local.
 
-Pour un `terraform destroy` volontaire (fresh install, rebuild), retirer temporairement le bloc `lifecycle` de `proxmox_virtual_environment_vm.k3s_nodes`, lancer la destruction, puis le restaurer avant commit. Ne jamais laisser la protection désactivée dans `main.tf`.
+Pour un `terraform destroy` volontaire (fresh install, rebuild), retirer temporairement ces blocs `lifecycle`, lancer la destruction, puis les restaurer avant commit. Ne jamais laisser la protection désactivée dans `main.tf`.
 
 #### Image Debian datée
 
@@ -430,14 +437,42 @@ L'URL de l'image pointe sur un répertoire daté (`trixie/20261116-2664`) et non
 
 Une URL `latest` change à chaque build Debian : le checksum épinglé devient faux et le téléchargement échoue volontairement.
 
-#### Datastore des workers
+#### Placement multi-Proxmox et stockage
 
-Les workers utilisent encore `nfs-smb-111` (contrainte de capacité). Un bloc `check` dans `terraform/main.tf` avertit à chaque plan sans bloquer, car Longhorn écrit ses réplicas dans `/var/lib/longhorn` : le stockage distribué dépend alors du NFS, avec une latence supplémentaire. À migrer vers `local-lvm` lors d'un rebuild si le stockage local le permet.
+Les trois Proxmox sont **indépendants** (pas de cluster Corosync). Chaque VM est placée sur un hôte via le champ `proxmox_host` de son entrée dans `masters` ou `workers` (`dell`, `asus` ou `pve`). Chaque hôte a son propre provider Terraform, son endpoint et son token API, et télécharge l'image cloud Debian dans son datastore `local` (les datastores `local` et `local-lvm` sont locaux à chaque nœud).
+
+| Hôte logique | Nœud Proxmox | IP | RAM | VMs cibles |
+|---|---|---|---|---|
+| `dell` | `dell-optiplex-3000-micro` | `192.168.1.200` | 32 Go | `k3s-master-0` (5 Go), `k3s-worker-0` (4 Go) |
+| `asus` | `asus-x540la` | `192.168.1.150` | 8 Go | `k3s-master-1` (4 Go) |
+| `pve` | `pve` | `192.168.1.240` | 16 Go (13 Go visibles) | `k3s-master-2` (5 Go), `k3s-worker-1` (4 Go) |
+
+- Tous les disques de VMs et de cloud-init sont sur `local-lvm` (stockage local rapide). L'ancien datastore NFS `nfs-smb-111` a été supprimé ; un bloc `check` dans `terraform/main.tf` avertit si un datastore NFS est réintroduit.
+- L'hôte `asus` ne dispose que de 8 Go de RAM et héberge déjà les LXC `devops` (2 Go) et `technitiumdns` (0,5 Go) : le master y est donc limité à 4 Go. Surveiller la mémoire de cet hôte.
+- Avant le premier plan/apply, vérifier l'espace libre du datastore `local` sur **chaque** hôte (`pvesm status`) : l'image cloud Debian (~330 Mo) y est téléchargée. `local-lvm` doit aussi avoir assez d'espace pour les disques de 30 Go.
 
 ### Stockage et dimensionnement
 
-- Les disques des workers restent sur le datastore NFS `nfs-smb-111` (contrainte de capacité). Longhorn écrit ses réplicas dans `/var/lib/longhorn` : le stockage distribué dépend donc du NFS, avec une latence supplémentaire et une dépendance à la disponibilité du serveur NFS. À migrer vers `local-lvm` si du stockage local est ajouté.
+- Tous les disques de VMs sont sur `local-lvm` : Longhorn écrit ses réplicas dans `/var/lib/longhorn` sur des disques locaux rapides, sans dépendance au serveur NFS.
 - Chaque VM dispose de 30 Go et de 4 à 5 Go de RAM pour toute la stack (Longhorn, monitoring VictoriaMetrics/Loki, Authelia…). Surveiller l'usage disque et mémoire et augmenter `size`/`ram` dans `terraform/terraform.tfvars.json` avant saturation.
+- Le pool `local-lvm` de `dell` est actuellement bien rempli par les anciennes VMs ; la migration vers la topologie cible libère les disques des anciens masters avant de recréer les workers sur `local-lvm`.
+
+#### Topologie déployée et rebuild
+
+La topologie cible est celle du tableau ci-dessus : cinq VMs réparties sur les
+trois hôtes, avec tous les disques sur `local-lvm`. L'ancienne topologie (toutes
+les VMs sur `dell`, disques workers sur le NFS `asus`) a été détruite et le
+state Terraform archivé hors dépôt. Pour un rebuild complet volontaire :
+
+1. sauvegarder le state local hors dépôt et sauvegarder/vérifier les données à
+   conserver si nécessaire (voir [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md)) ;
+2. détruire les VMs existantes (`qm destroy <id> --purge 1 --destroy-unreferenced-disks 1`
+   sur chaque hôte) ou retirer temporairement `prevent_destroy` pour un
+   `terraform destroy`, puis archiver/supprimer `terraform/terraform.tfstate` ;
+3. restaurer `prevent_destroy` avant commit et lancer un déploiement neuf
+   (`FRESH_INSTALL=1 ASSUME_YES=1 ./deploy.sh` après destruction du cluster).
+
+Ne pas désactiver `prevent_destroy` sans avoir de sauvegarde exploitable.
 
 ### Déploiement standard
 ```bash
@@ -449,16 +484,11 @@ chmod +x deploy.sh
 
 `FRESH_INSTALL=1` prépare un nouveau bootstrap Flux : le script supprime `flux/clusters/prod/gotk-*.yaml`, commit et pousse la suppression, puis Ansible réinstalle Flux. Une confirmation interactive est demandée ; `ASSUME_YES=1` la désactive (usage non interactif uniquement).
 
-Ce mode **ne détruit pas le cluster** : il ne supprime ni les VMs, ni les volumes Longhorn, ni les données. Pour repartir réellement de zéro, désactivez d'abord temporairement `prevent_destroy` (voir « Protection contre la destruction »), détruisez l'infrastructure, puis lancez le déploiement :
+Ce mode **ne détruit pas le cluster** : il ne supprime ni les VMs, ni les volumes Longhorn, ni les données. Pour repartir réellement de zéro, sauvegardez le state local hors dépôt, détruisez les VMs et l'ancien state (voir « Protection contre la destruction » et « Topologie déployée et rebuild »), puis lancez le déploiement neuf :
 
 ```bash
-SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.txt \
-  sops -d terraform/secrets.enc.tfvars.json > /tmp/secrets.tfvars.json
-terraform -chdir=terraform init -backend-config=backend.hcl
-terraform -chdir=terraform destroy -var-file=/tmp/secrets.tfvars.json -lock-timeout=5m
-rm -f /tmp/secrets.tfvars.json
-
-FRESH_INSTALL=1 ./deploy.sh
+# Après destruction des VMs et archivage/suppression de terraform.tfstate
+FRESH_INSTALL=1 ASSUME_YES=1 ./deploy.sh
 ```
 
 > ⚠️ **Attention** : `terraform destroy` supprime les VMs et donc les volumes Longhorn et les données qu'ils contiennent (Loki, Grafana, base SQLite d'Authelia…). À n'utiliser que si vous acceptez de tout perdre. Restaurez `prevent_destroy` dans `main.tf` juste après la destruction.
@@ -606,10 +636,11 @@ Le script supprime le cache `~/.kube/cache/oidc-login` ; la prochaine commande k
 
 ## 💾 SAUVEGARDES ET RESTAURATION
 
-- **Longhorn** : RecurringJob `daily-backup` à 02:00 sur tous les volumes du groupe `default`, 14 backups quotidiens incrémentaux par volume vers la cible S3 MinIO.
-- **etcd** : snapshot automatique à 03:00 sur chaque master (14 conservés dans `/var/backups/k3s-etcd`), export hors site automatisé à 03:30 par le rôle Ansible `etcd_offsite` (`rclone` vers le bucket MinIO `smb-111-etcd`, rétention 30 jours) une fois le rôle déployé. L'ancien répertoire `/var/lib/rancher/k3s/server/db/snapshots` peut encore contenir des snapshots historiques : son nettoyage est **manuel** (voir [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md#ancien-répertoire-de-snapshots)).
-- **Secrets Kubernetes** : chiffrés au repos dans etcd (`secrets-encryption: true`, AES-CBC). La clé `encryption-config.json` est sauvegardée avec le jeton etcd dans le coffre hors ligne, jamais dans le bucket des snapshots ; sans elle, un snapshot ne permet pas de relire les Secrets. Activation, rotation et restauration : [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md).
-- Identifiants du bucket etcd dans `ansible/group_vars/secrets.enc.yml` (SOPS), jamais en clair dans le dépôt.
+- **Emplacement commun** : pool ZFS `tank/backups` de l'hôte Proxmox `pve` (`192.168.1.240`), exporté en NFS uniquement aux nœuds du cluster (`192.168.1.205`–`209`). Longhorn monte `nfs://192.168.1.240:/tank/backups/longhorn` ; les rôles Ansible montent `/tank/backups` sur `/mnt/backups`.
+- **Longhorn** : RecurringJob `daily-backup` à 02:00 sur tous les volumes du groupe `default`, 14 backups quotidiens incrémentaux par volume sur la cible NFS `tank-backups` (aucun secret S3).
+- **etcd** : snapshot automatique à 03:00 sur chaque master (14 conservés dans `/var/backups/k3s-etcd`), export automatisé à 03:30 par le rôle Ansible `etcd_offsite` vers `/mnt/backups/etcd/<master>/` (rétention 30 jours, copie vérifiée avec `etcdutl`). L'ancien répertoire `/var/lib/rancher/k3s/server/db/snapshots` peut encore contenir des snapshots historiques : son nettoyage est **manuel** (voir [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md#ancien-répertoire-de-snapshots)).
+- **Secrets Kubernetes** : chiffrés au repos dans etcd (`secrets-encryption: true`, AES-CBC). La clé `encryption-config.json` est sauvegardée avec le jeton etcd dans le coffre hors ligne, jamais dans `tank-backups` ni dans Git ; sans elle, un snapshot ne permet pas de relire les Secrets. Activation, rotation et restauration : [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md).
+- **Secrets générés** (`authelia-oidc`, `sops-age`) : archive chiffrée age escrow envoyée à 03:45 sur `/mnt/backups/secrets/k8s/` (rétention 90 jours).
 - Alertes de sauvegarde dans le groupe `smb-111.backups` : `LonghornBackupFailed`,
   `LonghornBackupTooOld`, `LonghornVolumeNeverBackedUp`,
   `LonghornBackupTargetUnavailable`, `LonghornBackupMetricsMissing`,

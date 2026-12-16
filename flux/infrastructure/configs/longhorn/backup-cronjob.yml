@@ -11,8 +11,8 @@ spec:
   task: backup
   cron: "0 2 * * *"
   # 14 backups quotidiens incrémentaux par volume (~2 semaines). La rétention
-  # ne concerne que les backups gérés par ce job ; la politique côté MinIO
-  # (versioning/lifecycle) est décrite dans docs/sauvegardes-restauration.md.
+  # ne concerne que les backups gérés par ce job ; les backups sont écrits sur
+  # le partage NFS tank-backups de pve (voir docs/sauvegardes-restauration.md).
   retain: 14
   concurrency: 1
   labels:

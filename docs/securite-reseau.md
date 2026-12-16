@@ -147,11 +147,11 @@ initContainer `wait-for-redis` et Redis) pour valider l'admission.
 CoreDNS est déployé par k3s : le ConfigMap `kube-system/coredns` est géré par
 k3s (`# File managed by k3s. DO NOT EDIT.`). Il ne doit jamais être remplacé
 depuis Git/Flux, sinon un redémarrage ou une montée de version k3s écrase la
-configuration. Les personnalisations passent uniquement par
-`kube-system/coredns-custom` :
-
-- clés `*.override` importées dans le bloc serveur `.:53` ;
-- clés `*.server` ajoutées comme blocs serveur supplémentaires.
+configuration. Aucun `coredns-custom` n'est déployé : les sauvegardes utilisent
+l'adresse IP du partage NFS (`192.168.1.240`) et ne dépendent plus d'un nom DNS
+MinIO. Si une personnalisation devenait nécessaire, elle passerait uniquement
+par `kube-system/coredns-custom` (clés `*.override` ou `*.server`) créé depuis
+Flux, jamais par une modification directe de `kube-system/coredns`.
 
 ### Upstreams
 
@@ -160,23 +160,18 @@ Les nœuds utilisent systemd-resolved. `resolv-conf:
 et agent) pour que kubelet et CoreDNS n'héritent jamais du stub
 `127.0.0.53`. Les résolveurs réels sont `192.168.1.105` et `192.168.1.220`.
 
-### Dépendance DNS interne (MinIO, OVH, ACME)
+### Dépendance DNS interne (OVH, ACME, images)
 
-Le cluster dépend du DNS interne (`192.168.1.105` et `192.168.1.220`) pour
+Le cluster utilise le DNS interne (`192.168.1.105` et `192.168.1.220`) pour
 plusieurs usages critiques :
 
-- **MinIO** : `minio-backend.azby.fr` est utilisé par le backend Terraform, les
-  backups Longhorn, l'export etcd et la sauvegarde des secrets.
-  `192.168.1.105` publie l'enregistrement, mais `192.168.1.220` renvoie
-  `NXDOMAIN` ; une entrée `hosts` est donc conservée dans `coredns-custom` pour
-  éviter un échec intermittent selon l'upstream choisi. Si MinIO change d'IP,
-  mettre à jour cette entrée **et** le DNS interne, puis retirer l'entrée dès
-  que tous les résolveurs publient le nom.
 - **OVH / ACME** : cert-manager doit résoudre
   `acme-v02.api.letsencrypt.org` et `api.ovh.com` depuis ses pods pour les
   challenges DNS-01 et la mise à jour des enregistrements chez OVH. Aucune
   entrée `hosts` ne couvre ces noms : une panne DNS bloque l'émission et le
   renouvellement des certificats.
+- **Images et charts** : Kubernetes, Flux et Helm résolvent les registres et
+  dépôts publics depuis le cluster pour tirer images et charts.
 
 Une panne DNS se propage en cascade : `ImagePullBackOff` sur Longhorn, volumes
 `degraded`, échec des certificats, puis blocage de `infra-configs`/`apps`.
@@ -186,9 +181,9 @@ Vérification :
 
 ```bash
 kubectl -n kube-system get cm coredns -o jsonpath='{.data.Corefile}'
-kubectl -n kube-system get cm coredns-custom -o yaml
+kubectl -n kube-system get cm coredns-custom 2>/dev/null || echo "aucun coredns-custom"
 kubectl -n default run dnstest --rm -it --restart=Never --image=nicolaka/netshoot -- \
-  sh -c 'nslookup charts.longhorn.io; nslookup minio-backend.azby.fr; nslookup acme-v02.api.letsencrypt.org; nslookup api.ovh.com'
+  sh -c 'nslookup charts.longhorn.io; nslookup acme-v02.api.letsencrypt.org; nslookup api.ovh.com'
 ```
 
 Lors d'une migration depuis un ConfigMap `coredns` géré par Flux, appliquer
@@ -305,7 +300,7 @@ curl -sSI http://quinzo.smb-111.azby.fr | grep -iE '^(HTTP/|location|strict-tran
 |---|---|---|
 | `monitoring-system` | toutes | scrapes dynamiques, plugins Grafana, Alertmanager |
 | `traefik-system` | toutes | backends dynamiques, API Kubernetes |
-| `longhorn-system` | toutes | réplication, iSCSI, sauvegardes MinIO (`192.168.1.220`) |
+| `longhorn-system` | toutes | réplication, iSCSI, sauvegardes NFS `tank-backups` (`192.168.1.240:2049`) |
 | `tailscale-system` | toutes | control plane Tailscale, proxy |
 
 ## Exceptions et choix

@@ -1,15 +1,11 @@
 ---
-- name: Vérifier que les identifiants MinIO etcd sont fournis
+- name: Vérifier la configuration du partage de sauvegardes
   ansible.builtin.assert:
     that:
-      - minio_etcd_access_key is defined
-      - minio_etcd_access_key | length > 0
-      - minio_etcd_secret_key is defined
-      - minio_etcd_secret_key | length > 0
+      - etcd_offsite_backup_mount is defined
+      - etcd_offsite_backup_mount | length > 0
     fail_msg: >-
-      Renseigner minio_etcd_access_key et minio_etcd_secret_key dans
-      ansible/group_vars/secrets.enc.yml avec
-      `sops ansible/group_vars/secrets.enc.yml`, ou les passer avec -e.
+      Renseigner backup_nfs_mount_path dans ansible/group_vars/all.yml.
     quiet: true
 
 - name: Installer rclone
@@ -17,6 +13,23 @@
     name: "{{ etcd_offsite_rclone_package }}"
     state: present
     update_cache: true
+
+# ---------- Partage de sauvegardes ----------
+- name: Vérifier que le partage de sauvegardes est monté
+  ansible.builtin.command:
+    argv:
+      - mountpoint
+      - -q
+      - "{{ etcd_offsite_backup_mount }}"
+  changed_when: false
+
+- name: Créer le répertoire d'export etcd de ce master
+  ansible.builtin.file:
+    path: "{{ etcd_offsite_backup_mount }}/{{ etcd_offsite_remote_subdir }}/{{ inventory_hostname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
 
 # ---------- etcdutl ----------
 - name: Créer le répertoire de cache d'etcdutl
@@ -64,25 +77,6 @@
     owner: root
     group: root
     mode: '0755'
-
-# ---------- Configuration rclone ----------
-- name: Créer le répertoire de configuration rclone
-  ansible.builtin.file:
-    path: "{{ etcd_offsite_config_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
-
-# Le fichier contient les identifiants MinIO : jamais dans le dépôt, jamais loggé.
-- name: Configurer le remote rclone MinIO
-  ansible.builtin.template:
-    src: rclone.conf.j2
-    dest: "{{ etcd_offsite_config_file }}"
-    owner: root
-    group: root
-    mode: '0600'
-  no_log: true
 
 # ---------- Répertoires de travail ----------
 - name: Créer le répertoire des métriques textfile node-exporter
@@ -146,17 +140,6 @@
 
 - name: Recharger systemd avant d'activer le timer
   ansible.builtin.meta: flush_handlers
-
-# Le bucket doit exister avant le premier export. rclone mkdir est idempotent.
-- name: Créer le bucket MinIO dédié si absent
-  ansible.builtin.command:
-    argv:
-      - rclone
-      - --config
-      - "{{ etcd_offsite_config_file }}"
-      - mkdir
-      - "{{ etcd_offsite_remote }}:{{ minio_etcd_bucket }}"
-  changed_when: false
 
 - name: Activer et démarrer le timer d'export
   ansible.builtin.systemd:

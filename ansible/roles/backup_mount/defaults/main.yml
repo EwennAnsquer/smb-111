@@ -1,0 +1,16 @@
+---
+# Rôle backup_mount : montage NFS du partage de sauvegardes exposé par pve.
+# Le partage est stocké dans le pool ZFS tank-backups de pve
+# (192.168.1.240:/tank/backups). Les snapshots etcd et les secrets y sont
+# écrits par les rôles etcd_offsite et secrets_backup ; Longhorn monte le
+# sous-répertoire longhorn directement via sa cible de backup NFS.
+backup_mount_server: "{{ backup_nfs_server }}"
+backup_mount_export: "{{ backup_nfs_export }}"
+backup_mount_path: "{{ backup_nfs_mount_path }}"
+backup_mount_fstype: nfs4
+backup_mount_options: "_netdev,noatime,soft,timeo=30,retrans=2"
+
+# Nom de l'unité systemd .mount dérivé du point de montage (sans tiret dans
+# le chemin pour éviter l'échappement systemd). Exemple : /mnt/backups donne
+# mnt-backups.mount.
+backup_mount_unit: "{{ backup_mount_path | regex_replace('^/', '') | replace('/', '-') }}"

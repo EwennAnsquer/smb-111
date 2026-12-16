@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Export hors site des snapshots etcd vers MinIO.
+# Export hors site des snapshots etcd vers le partage tank-backups sur pve.
 # Généré par Ansible (rôle etcd_offsite) : ne pas modifier à la main.
 #
 # Les snapshots K3s sont des fichiers BoltDB bruts, sans extension. Ils sont
-# vérifiés avec etcdutl avant l'envoi, puis copiés avec rclone. La rétention
-# distante est appliquée avec rclone delete --min-age.
+# vérifiés avec etcdutl avant l'envoi, puis copiés avec rclone vers le partage
+# NFS monté dans /mnt/backups. La rétention distante est appliquée avec
+# rclone delete --min-age.
 set -euo pipefail
 
 readonly SNAPSHOT_DIR="{{ etcd_offsite_snapshot_dir }}"
-REMOTE="{{ etcd_offsite_remote }}:{{ minio_etcd_bucket }}/etcd/$(hostname -s)"
+readonly MOUNT_DIR="{{ etcd_offsite_backup_mount }}"
+REMOTE="${MOUNT_DIR}/{{ etcd_offsite_remote_subdir }}/$(hostname -s)"
 readonly REMOTE
-readonly CONFIG="{{ etcd_offsite_config_file }}"
 readonly RETENTION_DAYS="{{ etcd_offsite_retention_days }}"
 readonly TEXTFILE_DIR="{{ etcd_offsite_textfile_dir }}"
 readonly STATE_DIR="{{ etcd_offsite_state_dir }}"
@@ -23,7 +24,6 @@ readonly DRY_RUN="${DRY_RUN:-0}"
 
 readonly RCLONE=(
   rclone
-  --config "${CONFIG}"
   --cache-dir "${CACHE_DIR}"
   --log-file "${LOG_FILE}"
   --log-level INFO
@@ -67,6 +67,13 @@ EOF
 
 # Écrit les métriques quel que soit le résultat (succès ou échec).
 trap 'rc=$?; write_metrics' EXIT
+
+# Ne jamais écrire dans le point de montage local si le NFS n'est pas monté.
+if ! mountpoint -q "${MOUNT_DIR}"; then
+  echo "Partage de sauvegardes non monté : ${MOUNT_DIR}" >&2
+  exit 1
+fi
+mkdir -p "${REMOTE}"
 
 # Snapshot le plus récent, en ignorant un fichier encore en cours d'écriture.
 snapshot=$(find "${SNAPSHOT_DIR}" -maxdepth 1 -type f -name 'etcd-snapshot-*' \

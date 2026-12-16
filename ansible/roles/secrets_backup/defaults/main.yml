@@ -4,8 +4,8 @@
 # authelia-oidc (JWKS RSA + HMAC) et sops-age (clé age de Flux) sont créés par
 # le rôle flux_bootstrap et ne sont pas dans Git. Leur perte invalide les
 # sessions OIDC ou rend les fichiers SOPS illisibles. Ils sont exportés chaque
-# nuit, chiffrés avec la clé age de secours (escrow), puis envoyés vers un
-# bucket MinIO distinct.
+# nuit, chiffrés avec la clé age de secours (escrow), puis envoyés vers le
+# partage NFS tank-backups hébergé sur pve (192.168.1.240:/tank/backups).
 #
 # La clé privée escrow ne réside jamais sur le cluster : seule sa clé publique
 # (sops_escrow_recipient) est utilisée par ce rôle. La restauration se fait
@@ -22,10 +22,9 @@ secrets_backup_items:
   - namespace: flux-system
     name: sops-age
 
-# Remote rclone (les identifiants viennent de group_vars/secrets.enc.yml).
-secrets_backup_remote: minio-secrets
-secrets_backup_config_dir: /etc/rclone
-secrets_backup_config_file: "{{ secrets_backup_config_dir }}/rclone-secrets.conf"
+# Partage NFS monté par le rôle backup_mount (tank-backups sur pve).
+secrets_backup_backup_mount: "{{ backup_nfs_mount_path }}"
+secrets_backup_subdir: secrets
 secrets_backup_cache_dir: /var/cache/rclone-secrets
 secrets_backup_log_file: /var/log/rclone-secrets.log
 secrets_backup_state_dir: /var/lib/secrets-backup

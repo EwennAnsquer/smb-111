@@ -27,6 +27,8 @@
       tags: [k3s_server]
     - role: kube_vip
       tags: [kube_vip]
+    - role: backup_mount
+      tags: [backup_mount, etcd_offsite, secrets_backup]
     - role: etcd_offsite
       tags: [etcd_offsite]
 
@@ -66,5 +68,7 @@
   hosts: masters[0]
   become: true
   roles:
+    - role: backup_mount
+      tags: [backup_mount, secrets_backup]
     - role: secrets_backup
       tags: [secrets_backup]

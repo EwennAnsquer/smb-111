@@ -6,5 +6,4 @@ resources:
   - namespace.yml
   - helmrepo.yml
   - helmrelease.yml
-  - backup-secret.enc.yml
 

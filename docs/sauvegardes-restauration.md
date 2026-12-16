@@ -6,13 +6,23 @@ non testée n'est pas une sauvegarde : le test trimestriel est obligatoire.
 
 ## Politique
 
+Toutes les sauvegardes du cluster sont écrites sur le partage NFS
+`192.168.1.240:/tank/backups`, exposé par l'hôte Proxmox `pve` depuis le pool
+ZFS `tank/backups` et limité aux nœuds du cluster (`192.168.1.205`–`209`).
+
+> ⚠️ Le partage est hébergé sur l'hôte Proxmox `pve`, qui porte aussi
+> `k3s-master-2` et `k3s-worker-1`. Une panne matérielle de `pve` entraîne donc
+> la perte simultanée des VMs qu'il héberge et des sauvegardes. Copier
+> périodiquement les archives importantes vers un support hors site si une
+> protection contre cette panne est nécessaire.
+
 | Donnée | Mécanisme | Fréquence | Rétention | Emplacement |
 |---|---|---|---|---|
-| Volumes Longhorn (lldap, Authelia, Grafana, VictoriaMetrics, Alertmanager, Loki, Redis Quinzo) | RecurringJob `daily-backup` (groupe `default`) | Tous les jours à 02:00 | 14 backups par volume (~2 semaines) | Cible S3 `s3://smb-111@us-east-1/` (MinIO), secret `minio-backup-secret` |
+| Volumes Longhorn (lldap, Authelia, Grafana, VictoriaMetrics, Alertmanager, Loki, Redis Quinzo) | RecurringJob `daily-backup` (groupe `default`) | Tous les jours à 02:00 | 14 backups par volume (~2 semaines) | Cible NFS `nfs://192.168.1.240:/tank/backups/longhorn`, sans identifiant S3 |
 | etcd | `etcd-snapshot-schedule-cron` de K3s | Tous les jours à 03:00 | 14 snapshots par master | `/var/backups/k3s-etcd` sur chaque master |
-| Snapshots etcd hors site | `rclone` via `etcd-offsite-export.timer` (rôle Ansible `etcd_offsite`) | Tous les jours à 03:30 | 30 jours (`rclone delete --min-age`) | Bucket MinIO `smb-111-etcd`, préfixe `etcd/<master>/` |
-| Clé de chiffrement des Secrets K3s (`encryption-config.json`, `encryption-state.json`) | Copie scellée avec le jeton etcd | À l'activation et à chaque rotation | — | Coffre hors ligne (jamais MinIO, jamais Git) |
-| Secrets générés (`authelia-oidc`, `sops-age`) | `secrets-backup.timer` (rôle Ansible `secrets_backup`) : archive chiffrée age escrow | Tous les jours à 03:45 | 90 jours | Bucket MinIO `smb-111-secrets`, préfixe `k8s/` |
+| Snapshots etcd hors site | `rclone` via `etcd-offsite-export.timer` (rôle Ansible `etcd_offsite`) | Tous les jours à 03:30 | 30 jours (`rclone delete --min-age`) | `/mnt/backups/etcd/<master>/` sur `tank-backups` (`pve`) |
+| Clé de chiffrement des Secrets K3s (`encryption-config.json`, `encryption-state.json`) | Copie scellée avec le jeton etcd | À l'activation et à chaque rotation | — | Coffre hors ligne (jamais `tank-backups`, jamais Git) |
+| Secrets générés (`authelia-oidc`, `sops-age`) | `secrets-backup.timer` (rôle Ansible `secrets_backup`) : archive chiffrée age escrow | Tous les jours à 03:45 | 90 jours | `/mnt/backups/secrets/k8s/` sur `tank-backups` (`pve`) |
 | Clé age de secours (escrow) | Copie manuelle scellée, hors ligne | À chaque rotation | — | Coffre séparé, deux lieux physiques |
 
 Le RecurringJob `daily-backup` appartient au groupe `default` : Longhorn
@@ -21,8 +31,9 @@ explicite. C'est le cas de tous les PVC applicatifs (StorageClass `longhorn`).
 
 La rétention `retain: 14` ne concerne que les backups créés par ce job. Les
 backups sont incrémentaux : chaque occurrence n'envoie que les blocs modifiés
-depuis le backup précédent. La durée de vie côté MinIO (versioning, lifecycle,
-réplication) doit être alignée sur cette politique.
+depuis le backup précédent. Surveiller l'espace libre du pool ZFS
+`tank/backups` (`zfs list tank/backups`, ~900 Go disponibles initialement) pour
+conserver cette rétention.
 
 Les snapshots etcd restent sur le disque racine des VM (30 Go, pas de disque
 dédié) : ils protègent d'une erreur de manipulation ou d'un reset du datastore,
@@ -140,8 +151,8 @@ Alertes associées (groupe `smb-111.backups`) :
 - `LonghornVolumeNeverBackedUp` : la série `longhorn_volume_last_backup_at`
   est absente pour un volume (couvre le cas où `LonghornBackupTooOld` reste
   silencieuse).
-- `LonghornBackupTargetUnavailable` : la cible S3 est indisponible depuis
-  plus de 10 minutes.
+- `LonghornBackupTargetUnavailable` : la cible NFS `tank-backups` est
+  indisponible depuis plus de 10 minutes.
 - `LonghornBackupMetricsMissing` : les métriques de backup Longhorn ne sont
   plus scrapées.
 - `EtcdSnapshotTooOld` : le snapshot etcd local le plus récent a plus de 26 h.
@@ -155,12 +166,16 @@ Alertes associées (groupe `smb-111.backups`) :
 
 L'export est automatisé sur chaque master par le rôle Ansible `etcd_offsite` :
 le timer systemd `etcd-offsite-export.timer` s'exécute à 03:30, 30 minutes après
-le snapshot K3s de 03:00. Le script `etcd-offsite-export` :
+le snapshot K3s de 03:00. Le rôle `backup_mount` monte au préalable le partage
+NFS `192.168.1.240:/tank/backups` sur `/mnt/backups`. Le script
+`etcd-offsite-export` :
 
-1. sélectionne le snapshot le plus récent terminé dans `/var/backups/k3s-etcd` ;
-2. vérifie son intégrité avec `etcdutl snapshot status` ;
-3. le copie vers `s3://smb-111-etcd/etcd/<master>/` avec `rclone copy` ;
-4. purge les objets de plus de 30 jours avec `rclone delete --min-age 30d`.
+1. vérifie que `/mnt/backups` est bien un point de montage NFS (refuse d'écrire
+   dans le répertoire local sinon) ;
+2. sélectionne le snapshot le plus récent terminé dans `/var/backups/k3s-etcd` ;
+3. vérifie son intégrité avec `etcdutl snapshot status` ;
+4. le copie vers `/mnt/backups/etcd/<master>/` avec `rclone copy` ;
+5. purge les fichiers de plus de 30 jours avec `rclone delete --min-age 30d`.
 
 Les snapshots K3s ne sont pas compressés (`etcd-snapshot-compress` désactivé) :
 ce sont des fichiers BoltDB **sans extension**, pas des archives zip. Le filtre
@@ -168,12 +183,13 @@ ce sont des fichiers BoltDB **sans extension**, pas des archives zip. Le filtre
 
 ### Prérequis (hors dépôt)
 
-- bucket MinIO dédié `smb-111-etcd` et utilisateur dédié, avec accès
-  lecture/écriture/suppression limité à ce bucket ;
-- identifiants ajoutés dans `ansible/group_vars/secrets.enc.yml` avec
-  `sops ansible/group_vars/secrets.enc.yml` : `minio_etcd_access_key` et
-  `minio_etcd_secret_key`. Ils ne sont jamais commités en clair ; le fichier
-  généré reste en `0600 root:root` sur les masters (`/etc/rclone/rclone.conf`).
+- partage NFS `tank-backups` actif sur `pve` : export `/tank/backups` dans
+  `/etc/exports`, limité aux IP des nœuds (`192.168.1.205`–`209`), avec
+  `rw,sync,no_subtree_check,no_root_squash` ;
+- répertoires `/tank/backups/etcd` (créé par Ansible) et
+  `/tank/backups/longhorn` sur le pool ZFS `tank/backups` de `pve` ;
+- variables `backup_nfs_server`, `backup_nfs_export` et `backup_nfs_mount_path`
+  dans `ansible/group_vars/all.yml`. Aucun identifiant S3/MinIO n'est requis.
 
 ### Déploiement et contrôles
 
@@ -189,18 +205,16 @@ sudo journalctl -u etcd-offsite-export.service -n 50 --no-pager
 sudo tail -n 20 /var/log/rclone-etcd.log
 sudo systemctl list-timers etcd-offsite-export.timer
 
-# Contenu du bucket et objets expirés
-sudo rclone --config /etc/rclone/rclone.conf lsf minio:smb-111-etcd/etcd/$(hostname -s)/ | tail
-sudo rclone --config /etc/rclone/rclone.conf lsf minio:smb-111-etcd/etcd/$(hostname -s)/ --min-age 30d
+# Contenu du partage et fichiers expirés
+sudo ls -lh /mnt/backups/etcd/$(hostname -s)/
+sudo find /mnt/backups/etcd/$(hostname -s)/ -name 'etcd-snapshot-*' -mtime +30
 ```
 
-En cas de perte d'un master, récupérer le snapshot depuis MinIO puis le placer
-dans `/var/backups/k3s-etcd` avant la restauration :
+En cas de perte d'un master, récupérer le snapshot depuis `tank-backups` puis
+le placer dans `/var/backups/k3s-etcd` avant la restauration :
 
 ```bash
-sudo rclone --config /etc/rclone/rclone.conf copyto \
-  minio:smb-111-etcd/etcd/<master>/<snapshot> \
-  /var/backups/k3s-etcd/<snapshot>
+sudo cp /mnt/backups/etcd/<master>/<snapshot> /var/backups/k3s-etcd/<snapshot>
 ```
 
 ### Ancien répertoire de snapshots
@@ -242,9 +256,10 @@ La clé est locale à chaque master et synchronisée par le datastore : après u
 redémarrage, `k3s secrets-encrypt status` doit afficher `All hashes match` sur
 les trois serveurs.
 
-> ⚠️ La clé ne doit **jamais** être déposée dans le bucket `smb-111-etcd` : un
-> snapshot chiffré et sa clé dans le même bucket annulent la protection. Elle
-> est conservée dans le coffre hors ligne, comme la clé age escrow.
+> ⚠️ La clé ne doit **jamais** être déposée dans `tank-backups` (ni dans
+> `/mnt/backups`) : un snapshot chiffré et sa clé au même endroit annulent la
+> protection. Elle est conservée dans le coffre hors ligne, comme la clé age
+> escrow.
 
 ### Sauvegarde de la clé
 
@@ -397,8 +412,6 @@ secours (escrow) conservée hors ligne.
 |---|---|---|---|---|
 | `authelia-oidc` | `authelia-system` | JWKS RSA 4096, clé HMAC OIDC | Non (sessions OIDC invalidées) | Archive `secrets_backup` |
 | `sops-age` | `flux-system` | Clé privée age primaire | Non (déchiffrement Flux cassé) | Archive `secrets_backup` |
-| `minio-backup-secret` | `longhorn-system` | Identifiants MinIO des backups Longhorn | Oui côté MinIO, mais requis pour relire les backups | Fichier SOPS dans Git |
-| `minio_etcd_access_key` / `minio_etcd_secret_key` | hors cluster | Identifiants MinIO de l'export etcd | Oui côté MinIO | Fichier SOPS dans Git |
 | Clé age primaire | hors cluster | Déchiffrement SOPS local et CI | Non | Coffre local + `sops-age` sauvegardé |
 | Clé age escrow | hors cluster | Déchiffrement de secours | Non | Coffre hors ligne, deux copies scellées |
 
@@ -412,25 +425,20 @@ Le rôle `secrets_backup` (playbook Ansible, tag `secrets_backup`) installe
 2. archive le tout en `tar.gz` ;
 3. chiffre l'archive avec la **clé publique escrow uniquement** ;
 4. envoie `secrets-<timestamp>.tar.gz.age` et son `.sha256` vers
-   `s3://smb-111-secrets/k8s/` avec `rclone` ;
+   `/mnt/backups/secrets/k8s/` avec `rclone` ;
 5. purge les archives de plus de 90 jours.
 
 La clé privée escrow n'est jamais présente sur le cluster : la sauvegarde est
-donc inutilisable sans le coffre hors ligne, et une compromission du bucket ne
+donc inutilisable sans le coffre hors ligne, et une compromission du partage ne
 suffit pas à lire les secrets.
 
 Prérequis (hors dépôt) :
 
-- bucket MinIO `smb-111-secrets` **indépendant du cluster** (MinIO externe,
-  NAS ou coffre opérateur). Un bucket hébergé dans le cluster ne protégerait
-  pas d'une perte totale de celui-ci ;
-- utilisateur MinIO dédié, limité à ce bucket, avec lecture/écriture/
-  suppression ;
-- identifiants `minio_secrets_access_key` et `minio_secrets_secret_key` dans
-  `ansible/group_vars/secrets.enc.yml` (via
-  `sops ansible/group_vars/secrets.enc.yml`) ;
+- partage NFS `tank-backups` actif sur `pve` et monté sur `/mnt/backups` par le
+  rôle `backup_mount` (répertoire `/tank/backups/secrets/k8s` créé par
+  Ansible) ;
 - `sops_escrow_recipient` dans `ansible/group_vars/all.yml`, identique au
-  second destinataire de `.sops.yaml`.
+  second destinataire de `.sops.yaml`. Aucun identifiant S3/MinIO n'est requis.
 
 Contrôles :
 
@@ -439,7 +447,7 @@ sudo DRY_RUN=1 /usr/local/sbin/secrets-backup
 sudo systemctl start secrets-backup.service
 sudo journalctl -u secrets-backup.service -n 50 --no-pager
 sudo systemctl list-timers secrets-backup.timer
-sudo rclone --config /etc/rclone/rclone-secrets.conf lsf minio-secrets:smb-111-secrets/k8s/ | tail
+sudo ls -lh /mnt/backups/secrets/k8s/ | tail
 ```
 
 ### Coffre escrow
@@ -472,9 +480,7 @@ Le test se fait dans un namespace jetable, sans toucher à la production.
 export ESCROW_KEY=/media/coffre/age-escrow.txt
 work=$(mktemp -d); chmod 700 "$work"
 
-sudo rclone --config /etc/rclone/rclone-secrets.conf copy \
-  minio-secrets:smb-111-secrets/k8s/ "$work/" \
-  --include 'secrets-<timestamp>.tar.gz.age*'
+sudo cp /mnt/backups/secrets/k8s/secrets-<timestamp>.tar.gz.age* "$work/"
 (cd "$work" && sha256sum -c secrets-<timestamp>.tar.gz.age.sha256)
 age -d -i "$ESCROW_KEY" -o "$work/secrets.tar.gz" "$work/secrets-<timestamp>.tar.gz.age"
 tar -xzf "$work/secrets.tar.gz" -C "$work"
@@ -555,51 +561,18 @@ flux reconcile source git flux-system
 flux reconcile kustomization infra-controllers --with-source
 ```
 
-### Rotation des identifiants MinIO
+### Rotation des identifiants de sauvegarde
 
-Rotation de `minio-backup-secret` (backups Longhorn) :
+Les sauvegardes n'utilisent plus d'identifiants MinIO/S3 : Longhorn monte la
+cible NFS `nfs://192.168.1.240:/tank/backups/longhorn` sans secret et les rôles
+Ansible écrivent sur le montage NFS `/mnt/backups`. Il n'y a donc plus de clés
+`minio-backup-secret`, `minio_etcd_*` ou `minio_secrets_*` à faire tourner.
 
-1. créer une nouvelle clé d'accès MinIO, limitée au bucket `smb-111`, sans
-   révoquer l'ancienne ;
-2. éditer le fichier chiffré **sans valeur en argument** :
-   ```bash
-   sops flux/infrastructure/controllers/longhorn/backup-secret.enc.yml
-   ```
-   remplacer `AWS_ACCESS_KEY_ID` et `AWS_SECRET_ACCESS_KEY`, enregistrer ;
-3. commiter, puis réconcilier et vérifier :
-   ```bash
-   flux reconcile kustomization infra-controllers --with-source
-   kubectl -n longhorn-system get backupTarget default -o yaml
-   kubectl -n longhorn-system get backups.longhorn.io
-   ```
-4. déclencher un backup manuel et vérifier qu'il passe `Completed` ;
-5. seulement ensuite, désactiver l'ancienne clé dans MinIO.
-
-Restauration de `minio-backup-secret` (par exemple sur un cluster neuf avant
-la réconciliation Flux) :
-
-```bash
-sops -d flux/infrastructure/controllers/longhorn/backup-secret.enc.yml \
-  | kubectl -n longhorn-system apply -f -
-kubectl -n longhorn-system get backupTarget default
-```
-
-Rotation de `minio_etcd_access_key` / `minio_etcd_secret_key` :
-
-```bash
-sops ansible/group_vars/secrets.enc.yml   # remplacer les deux valeurs
-ansible-playbook -i ansible/inventory.ini ansible/playbook.yml --tags etcd_offsite
-sudo DRY_RUN=1 /usr/local/sbin/etcd-offsite-export   # sur un master
-```
-
-Rotation de `minio_secrets_access_key` / `minio_secrets_secret_key` :
-
-```bash
-sops ansible/group_vars/secrets.enc.yml   # remplacer les deux valeurs
-ansible-playbook -i ansible/inventory.ini ansible/playbook.yml --tags secrets_backup
-sudo systemctl start secrets-backup.service
-sudo journalctl -u secrets-backup.service -n 50 --no-pager
-```
+Si l'accès au partage change (nouvelle IP ou nouvel export), mettre à jour
+`backup_nfs_server` / `backup_nfs_export` dans `ansible/group_vars/all.yml`,
+l'URL dans `flux/infrastructure/configs/longhorn/backup-target.yml`, puis
+réconcilier Flux et relancer les rôles `backup_mount`, `etcd_offsite` et
+`secrets_backup`. Vérifier ensuite un backup Longhorn et un export etcd.
 
 Ne jamais utiliser `sops set '["..."]' "valeur"` : la valeur apparaîtrait dans
 l'historique du shell et les arguments du processus. Utiliser `sops edit` ou
@@ -737,11 +710,11 @@ snapshot non vérifié.
 
 ### Restauration complète (cluster jetable)
 
-1. Récupérer le snapshot depuis MinIO et vérifier son intégrité :
+1. Récupérer le snapshot depuis `tank-backups` (sur un master où `/mnt/backups`
+   est monté) et vérifier son intégrité :
 
 ```bash
-sudo rclone --config /etc/rclone/rclone.conf copyto \
-  minio:smb-111-etcd/etcd/<master>/<snapshot> \
+sudo cp /mnt/backups/etcd/<master>/<snapshot> \
   /var/backups/k3s-etcd/<snapshot>
 sudo etcdutl snapshot status /var/backups/k3s-etcd/<snapshot> -w table
 ```

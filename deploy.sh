@@ -125,11 +125,7 @@ fi
 
 # 1. Déploiement Terraform
 cd "$PROJECT_DIR/terraform" || exit 1
-if [ ! -f backend.hcl ]; then
-  echo "Erreur : terraform/backend.hcl est absent. Copiez backend.hcl.example et adaptez le bucket S3/MinIO." >&2
-  exit 1
-fi
-terraform init -backend-config=backend.hcl
+terraform init -input=false
 
 sops -d secrets.enc.tfvars.json >"$TMP_VARS"
 terraform plan -var-file="$TMP_VARS" -lock-timeout=5m -input=false -out="$TMP_PLAN"

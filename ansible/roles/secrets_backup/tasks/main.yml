@@ -4,15 +4,11 @@
     that:
       - sops_escrow_recipient is defined
       - sops_escrow_recipient | length > 0
-      - minio_secrets_access_key is defined
-      - minio_secrets_access_key | length > 0
-      - minio_secrets_secret_key is defined
-      - minio_secrets_secret_key | length > 0
+      - secrets_backup_backup_mount is defined
+      - secrets_backup_backup_mount | length > 0
     fail_msg: >-
-      Renseigner minio_secrets_access_key et minio_secrets_secret_key dans
-      ansible/group_vars/secrets.enc.yml avec
-      `sops ansible/group_vars/secrets.enc.yml`, et vérifier
-      sops_escrow_recipient dans ansible/group_vars/all.yml.
+      Vérifier sops_escrow_recipient dans ansible/group_vars/all.yml et
+      backup_nfs_mount_path dans ansible/group_vars/all.yml.
     quiet: true
 
 - name: Installer age et rclone
@@ -23,24 +19,22 @@
     state: present
     update_cache: true
 
-# ---------- Configuration rclone ----------
-- name: Créer le répertoire de configuration rclone
+# ---------- Partage de sauvegardes ----------
+- name: Vérifier que le partage de sauvegardes est monté
+  ansible.builtin.command:
+    argv:
+      - mountpoint
+      - -q
+      - "{{ secrets_backup_backup_mount }}"
+  changed_when: false
+
+- name: Créer le répertoire des sauvegardes de secrets
   ansible.builtin.file:
-    path: "{{ secrets_backup_config_dir }}"
+    path: "{{ secrets_backup_backup_mount }}/{{ secrets_backup_subdir }}/{{ secrets_backup_prefix }}"
     state: directory
     owner: root
     group: root
-    mode: '0755'
-
-# Le fichier contient les identifiants MinIO : jamais dans le dépôt, jamais loggé.
-- name: Configurer le remote rclone du bucket de sauvegarde
-  ansible.builtin.template:
-    src: rclone-secrets.conf.j2
-    dest: "{{ secrets_backup_config_file }}"
-    owner: root
-    group: root
-    mode: '0600'
-  no_log: true
+    mode: '0700'
 
 # ---------- Répertoires de travail ----------
 - name: Créer les répertoires de travail de la sauvegarde
@@ -92,18 +86,6 @@
 
 - name: Recharger systemd avant d'activer le timer
   ansible.builtin.meta: flush_handlers
-
-# Le bucket doit exister avant la première sauvegarde. rclone mkdir est idempotent.
-- name: Créer le bucket MinIO dédié si absent
-  ansible.builtin.command:
-    argv:
-      - rclone
-      - --config
-      - "{{ secrets_backup_config_file }}"
-      - mkdir
-      - "{{ secrets_backup_remote }}:{{ minio_secrets_bucket }}"
-  changed_when: false
-  no_log: true
 
 - name: Activer et démarrer le timer de sauvegarde
   ansible.builtin.systemd:

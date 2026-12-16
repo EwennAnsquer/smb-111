@@ -1,0 +1,15 @@
+[Unit]
+Description=Montage NFS des sauvegardes K3s (tank-backups sur pve)
+Documentation=https://github.com/EwennAnsquer/smb-111/blob/main/docs/sauvegardes-restauration.md
+After=network-online.target
+Wants=network-online.target
+
+[Mount]
+What={{ backup_mount_server }}:{{ backup_mount_export }}
+Where={{ backup_mount_path }}
+Type={{ backup_mount_fstype }}
+Options={{ backup_mount_options }}
+TimeoutSec=30
+
+[Install]
+WantedBy=remote-fs.target
