@@ -6,6 +6,5 @@ resources:
   - namespace.yml
   - helmrepo.yml
   - helmrelease.yml
-  - middleware-headers.yml
   - networkpolicy.yml
 
