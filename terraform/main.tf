@@ -129,7 +129,7 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes" {
     }
     user_account {
       username = "debian"
-      keys     = [file(var.ssh_public_key_path)]
+      keys     = [trimspace(file(var.ssh_public_key_path))]
     }
   }
 }
@@ -177,7 +177,7 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes_asus" {
     }
     user_account {
       username = "debian"
-      keys     = [file(var.ssh_public_key_path)]
+      keys     = [trimspace(file(var.ssh_public_key_path))]
     }
   }
 }
@@ -225,7 +225,7 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes_pve" {
     }
     user_account {
       username = "debian"
-      keys     = [file(var.ssh_public_key_path)]
+      keys     = [trimspace(file(var.ssh_public_key_path))]
     }
   }
 }

@@ -397,20 +397,30 @@ Flux déploie depuis GitHub : si l'arbre Git contient des modifications non pous
 
 Le backend S3/MinIO a été abandonné (MinIO n'est plus disponible). Le state
 Terraform est stocké localement dans `terraform/terraform.tfstate`, ignoré par
-Git (`terraform/.gitignore`) et créé par `deploy.sh` via
-`terraform init -input=false`.
+Git (`.gitignore` racine, motif `*.tfstate*`) et initialisé par `deploy.sh` via
+`terraform init -input=false` ; il est ensuite créé ou mis à jour par
+`terraform plan` et `terraform apply`.
 
 Le state peut contenir des valeurs sensibles même lorsque les secrets sont
 fournis par `secrets.enc.tfvars.json` : le conserver sur un poste de confiance,
-avec des permissions `0600`, et **jamais dans Git**. Avant toute opération
-sensible (mise à jour, rebuild, changement de provider), en conserver une copie
-hors dépôt :
+avec des permissions `0600`, et **jamais dans Git**. Appliquer également `0600`
+à `terraform/terraform.tfstate.backup` et à `terraform/terraform.tfvars.json`
+(ce dernier est versionné, mais Git ne conserve pas les permissions locales).
+Avant toute opération sensible (mise à jour, rebuild, changement de provider),
+en conserver une copie hors dépôt :
 
 ```bash
 cd terraform
-install -m 0600 "terraform.tfstate" \
-  "/root/backups/smb-111-terraform-state-$(date +%F)/terraform.tfstate"
+install -d -m 0700 "/root/backups/smb-111-terraform-state-$(date +%F)"
+install -m 0600 terraform.tfstate terraform.tfstate.backup \
+  "/root/backups/smb-111-terraform-state-$(date +%F)/"
 terraform state list
+```
+
+Vérifier les permissions locales avec :
+
+```bash
+stat -c '%a %n' terraform.tfstate terraform.tfstate.backup terraform.tfvars.json
 ```
 
 Les applications utilisent `-lock-timeout=5m` pour attendre un verrou concurrent.
