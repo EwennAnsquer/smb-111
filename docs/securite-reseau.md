@@ -266,6 +266,7 @@ curl -sSI http://quinzo.smb-111.azby.fr | grep -iE '^(HTTP/|location|strict-tran
 | API server | `cert-manager-system` (webhooks) | `10250`, `8443` | appel depuis l'IP du nœud, donc toutes sources autorisées sur ces ports |
 | `cert-manager-system` | `cert-manager-system` (interne) | tous | controller, cainjector et webhooks |
 | `cert-manager-system` | API Kubernetes | `6443` | |
+| `cert-manager-system` | DNS (CoreDNS et serveurs autoritatifs) | `53/UDP`, `53/TCP` | résolution et vérification DNS-01 (webhook OVH) |
 | `cert-manager-system` | Internet | `443` | ACME Let's Encrypt et API OVH |
 | `monitoring-system` | `cert-manager-system` | `9402` | métriques (scrape éventuel) |
 

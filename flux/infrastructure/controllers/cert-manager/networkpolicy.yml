@@ -3,7 +3,9 @@
 # Les webhooks d'admission sont appelés par l'API server depuis l'IP du nœud
 # (pas depuis un pod) : leurs ports restent donc ouverts à toutes les sources.
 # L'egress est limité au DNS, à l'API Kubernetes et à Internet en 443
-# (ACME Let's Encrypt et API OVH).
+# (ACME Let's Encrypt et API OVH). Le DNS sortant doit aussi joindre les
+# serveurs autoritatifs : le webhook OVH vérifie la propagation DNS-01 en les
+# interrogeant directement, pas seulement CoreDNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -25,11 +27,7 @@ spec:
   policyTypes:
     - Egress
   egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-      ports:
+    - ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
