@@ -17,7 +17,7 @@
     update_cache: true
     upgrade: safe
     autoremove: "{{ apt_autoremove | default(false) | bool }}"
-    autoremove_purge: false
+    purge: false
     lock_timeout: 120
   register: common_apt_result
   retries: 3
