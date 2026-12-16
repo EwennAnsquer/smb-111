@@ -16,17 +16,17 @@ locals {
   # Image datée plutôt que "latest" : Debian republie "latest" à chaque build,
   # ce qui invalide le checksum et fait échouer le téléchargement. Pour mettre
   # à jour : choisir un répertoire daté sur
-  # https://cloud.debian.org/images/cloud/trixie/, récupérer le SHA512 de
-  # debian-13-genericcloud-amd64.qcow2 dans SHA512SUMS, puis modifier url et
-  # checksum ensemble.
+  # https://cloud.debian.org/images/cloud/trixie/, récupérer le SHA512 du
+  # fichier debian-13-genericcloud-amd64-<date>-<build>.qcow2 dans SHA512SUMS,
+  # puis modifier url et checksum ensemble.
   debian_image = {
-    url       = "https://cloud.debian.org/images/cloud/trixie/20261116-2664/debian-13-genericcloud-amd64.qcow2"
+    url       = "https://cloud.debian.org/images/cloud/trixie/20261209-2687/debian-13-genericcloud-amd64-20261209-2687.qcow2"
     file_name = "debian-13-genericcloud-amd64.img"
 
     # Empreinte officielle publiée dans SHA512SUMS (Debian ne fournit pas de
     # SHA256SUMS pour ses images cloud). Elle doit correspondre exactement à
     # l'image du répertoire daté ci-dessus.
-    checksum           = "37cb32b320820417eb04b335afcf489bfb4cecce4a957190d09cb2bffbe02b56a1cadd62d78c6ead92aa7839d5ea65e4260f994bbb4b54490df59fdf11ee1d97"
+    checksum           = "5edd7292735159fc16780bd3a4316e35a3efd1cfd0bf4f8696ebb59142c764d793a4b274bbae704c7cf63b8de8dc8bff03ac8ec2c4f6e1d5e7bd0d13607afb9b"
     checksum_algorithm = "sha512"
   }
 }
