@@ -6,9 +6,11 @@
       - sops_escrow_recipient | length > 0
       - secrets_backup_backup_mount is defined
       - secrets_backup_backup_mount | length > 0
+      - secrets_backup_mount_check is defined
+      - secrets_backup_mount_check | length > 0
     fail_msg: >-
-      Vérifier sops_escrow_recipient dans ansible/group_vars/all.yml et
-      backup_nfs_mount_path dans ansible/group_vars/all.yml.
+      Vérifier sops_escrow_recipient, backup_nfs_mount_path et
+      backup_nfs_mount_secrets dans ansible/group_vars/all.yml.
     quiet: true
 
 - name: Installer age et rclone
@@ -20,12 +22,12 @@
     update_cache: true
 
 # ---------- Partage de sauvegardes ----------
-- name: Vérifier que le partage de sauvegardes est monté
+- name: Vérifier que l'export NFS secrets dédié est monté
   ansible.builtin.command:
     argv:
       - mountpoint
       - -q
-      - "{{ secrets_backup_backup_mount }}"
+      - "{{ secrets_backup_mount_check }}"
   changed_when: false
 
 - name: Créer le répertoire des sauvegardes de secrets

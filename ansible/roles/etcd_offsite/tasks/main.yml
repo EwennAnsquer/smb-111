@@ -4,8 +4,11 @@
     that:
       - etcd_offsite_backup_mount is defined
       - etcd_offsite_backup_mount | length > 0
+      - etcd_offsite_mount_check is defined
+      - etcd_offsite_mount_check | length > 0
     fail_msg: >-
-      Renseigner backup_nfs_mount_path dans ansible/group_vars/all.yml.
+      Renseigner backup_nfs_mount_path et backup_nfs_mount_etcd dans
+      ansible/group_vars/all.yml.
     quiet: true
 
 - name: Installer rclone
@@ -15,12 +18,12 @@
     update_cache: true
 
 # ---------- Partage de sauvegardes ----------
-- name: Vérifier que le partage de sauvegardes est monté
+- name: Vérifier que l'export NFS etcd dédié est monté
   ansible.builtin.command:
     argv:
       - mountpoint
       - -q
-      - "{{ etcd_offsite_backup_mount }}"
+      - "{{ etcd_offsite_mount_check }}"
   changed_when: false
 
 - name: Créer le répertoire d'export etcd de ce master

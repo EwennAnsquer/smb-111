@@ -4,7 +4,85 @@
     name: nfs-common
     state: present
 
-- name: Créer le point de montage des sauvegardes
+# Migration depuis l'ancien export parent /tank/backups monté sur /mnt/backups :
+# le démonter avant de créer les montages dédiés dans des sous-répertoires.
+- name: Vérifier si l'ancien montage parent est actif
+  ansible.builtin.command:
+    argv:
+      - mountpoint
+      - -q
+      - "{{ backup_mount_parent_path }}"
+  register: backup_mount_parent_mounted
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Vérifier la présence de l'ancienne unité de montage parent
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ backup_mount_parent_unit }}.mount"
+  register: backup_mount_parent_unit_stat
+
+- name: Arrêter et désactiver l'ancienne unité de montage parent
+  ansible.builtin.systemd:
+    name: "{{ backup_mount_parent_unit }}.mount"
+    state: stopped
+    enabled: false
+  when:
+    - backup_mount_parent_mounted.rc == 0
+    - backup_mount_parent_unit_stat.stat.exists
+
+- name: Démonter l'ancien montage parent restant
+  ansible.builtin.command:
+    argv:
+      - umount
+      - "{{ backup_mount_parent_path }}"
+  register: backup_mount_parent_umount
+  changed_when: backup_mount_parent_umount.rc == 0
+  failed_when: false
+  when:
+    - backup_mount_parent_mounted.rc == 0
+    - not ansible_check_mode
+
+- name: Vérifier que l'ancien montage parent n'est plus actif
+  ansible.builtin.command:
+    argv:
+      - mountpoint
+      - -q
+      - "{{ backup_mount_parent_path }}"
+  register: backup_mount_parent_final
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuser de continuer si l'ancien montage parent est encore actif
+  ansible.builtin.assert:
+    that:
+      - backup_mount_parent_final.rc != 0
+    fail_msg: >-
+      Le montage parent {{ backup_mount_parent_path }} est encore actif. Arrêter
+      les sauvegardes en cours puis le démonter avant de déployer les exports
+      dédiés (voir docs/sauvegardes-restauration.md).
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Supprimer l'ancienne unité de montage parent
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ backup_mount_parent_unit }}.mount"
+    state: absent
+  when:
+    - backup_mount_parent_unit_stat.stat.exists
+    - backup_mount_parent_unit != backup_mount_unit
+  notify: Recharger systemd
+
+- name: Créer le répertoire local parent des sauvegardes
+  ansible.builtin.file:
+    path: "{{ backup_mount_parent_path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Créer le point de montage dédié des sauvegardes
   ansible.builtin.file:
     path: "{{ backup_mount_path }}"
     state: directory
@@ -12,7 +90,7 @@
     group: root
     mode: '0755'
 
-- name: Installer l'unité systemd de montage NFS des sauvegardes
+- name: Installer l'unité systemd de montage NFS dédiée
   ansible.builtin.template:
     src: backup.mount.j2
     dest: "/etc/systemd/system/{{ backup_mount_unit }}.mount"
@@ -24,14 +102,14 @@
 - name: Recharger systemd avant d'activer le montage
   ansible.builtin.meta: flush_handlers
 
-- name: Activer et monter le partage de sauvegardes
+- name: Activer et monter l'export NFS dédié
   ansible.builtin.systemd:
     name: "{{ backup_mount_unit }}.mount"
     enabled: true
     state: started
     daemon_reload: true
 
-- name: Vérifier que le partage de sauvegardes est bien monté
+- name: Vérifier que l'export NFS dédié est bien monté
   ansible.builtin.command:
     argv:
       - mountpoint

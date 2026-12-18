@@ -28,7 +28,10 @@
     - role: kube_vip
       tags: [kube_vip]
     - role: backup_mount
-      tags: [backup_mount, etcd_offsite, secrets_backup]
+      tags: [backup_mount, etcd_offsite]
+      vars:
+        backup_mount_export: "{{ backup_nfs_export_etcd }}"
+        backup_mount_path: "{{ backup_nfs_mount_etcd }}"
     - role: etcd_offsite
       tags: [etcd_offsite]
 
@@ -70,5 +73,8 @@
   roles:
     - role: backup_mount
       tags: [backup_mount, secrets_backup]
+      vars:
+        backup_mount_export: "{{ backup_nfs_export_secrets }}"
+        backup_mount_path: "{{ backup_nfs_mount_secrets }}"
     - role: secrets_backup
       tags: [secrets_backup]

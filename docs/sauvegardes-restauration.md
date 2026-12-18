@@ -6,15 +6,29 @@ non testée n'est pas une sauvegarde : le test trimestriel est obligatoire.
 
 ## Politique
 
-Toutes les sauvegardes du cluster sont écrites sur le partage NFS
-`192.168.1.240:/tank/backups`, exposé par l'hôte Proxmox `pve` depuis le pool
-ZFS `tank/backups` et limité aux nœuds du cluster (`192.168.1.205`–`209`).
+Toutes les sauvegardes du cluster sont écrites dans le pool ZFS `tank/backups`
+de l'hôte Proxmox `pve` (`192.168.1.240`). Chaque usage dispose d'un export NFS
+dédié, limité strictement aux nœuds nécessaires :
+
+| Export sur `pve` | Clients autorisés | Usage |
+|---|---|---|
+| `/tank/backups/longhorn` | `192.168.1.205`–`209` (les 5 nœuds) | Backups Longhorn (pods schedulables partout) |
+| `/tank/backups/etcd` | `192.168.1.205`–`207` (les 3 masters) | Export etcd hors site |
+| `/tank/backups/secrets` | `192.168.1.205` (`k3s-master-0`) | Archives de secrets chiffrées age escrow |
+
+L'export parent `/tank/backups` n'est plus exposé. Les exports gardent
+`rw,sync,no_subtree_check,no_root_squash,sec=sys` : les rôles Ansible écrivent
+en root avec des répertoires `0700` et Longhorn monte la cible depuis ses pods
+root. `root_squash` casserait ces opérations sans protéger contre un root
+compromis avec `sec=sys`, qui peut de toute façon usurper un UID autorisé ; les
+exports séparés limitent surtout la casse en cas de compromission d'un nœud.
+Des snapshots ZFS automatiques (`tank/backups@auto-*`, rétention 30) permettent
+de restaurer des données supprimées ou altérées via NFS.
 
 > ⚠️ Le partage est hébergé sur l'hôte Proxmox `pve`, qui porte aussi
 > `k3s-master-2` et `k3s-worker-1`. Une panne matérielle de `pve` entraîne donc
-> la perte simultanée des VMs qu'il héberge et des sauvegardes. Copier
-> périodiquement les archives importantes vers un support hors site si une
-> protection contre cette panne est nécessaire.
+> la perte simultanée des VMs qu'il héberge et des sauvegardes ; ce risque n'est
+> pas couvert par le durcissement des exports.
 
 | Donnée | Mécanisme | Fréquence | Rétention | Emplacement |
 |---|---|---|---|---|
@@ -24,6 +38,7 @@ ZFS `tank/backups` et limité aux nœuds du cluster (`192.168.1.205`–`209`).
 | Clé de chiffrement des Secrets K3s (`encryption-config.json`, `encryption-state.json`) | Copie scellée avec le jeton etcd | À l'activation et à chaque rotation | — | Coffre hors ligne (jamais `tank-backups`, jamais Git) |
 | Secrets générés (`authelia-oidc`, `sops-age`) | `secrets-backup.timer` (rôle Ansible `secrets_backup`) : archive chiffrée age escrow | Tous les jours à 03:45 | 90 jours | `/mnt/backups/secrets/k8s/` sur `tank-backups` (`pve`) |
 | Clé age de secours (escrow) | Copie manuelle scellée, hors ligne | À chaque rotation | — | Coffre séparé, deux lieux physiques |
+| Sauvegardes NFS (toutes) | Snapshots ZFS automatiques sur `pve` | Quotidien (timer à définir sur `pve`) | 30 snapshots `auto-*` | `tank/backups@auto-*` sur `pve` |
 
 Le RecurringJob `daily-backup` appartient au groupe `default` : Longhorn
 l'applique automatiquement à tout volume qui n'a pas de `recurringJobSelector`
@@ -162,16 +177,95 @@ Alertes associées (groupe `smb-111.backups`) :
 - `EtcdOffsiteExportTooOld` : aucun export hors site réussi depuis plus de 26 h.
 - `EtcdOffsiteMetricsMissing` : les métriques d'export ne sont plus scrapées.
 
+## Durcissement de l'export NFS sur `pve` (hors dépôt)
+
+Les exports sont définis dans `/etc/exports.d/tank-backups.exports` (ou
+`/etc/exports`), sans exporter le parent `/tank/backups` :
+
+```text
+/tank/backups/longhorn 192.168.1.205(rw,sync,no_subtree_check,no_root_squash,sec=sys) 192.168.1.206(rw,sync,no_subtree_check,no_root_squash,sec=sys) 192.168.1.207(rw,sync,no_subtree_check,no_root_squash,sec=sys) 192.168.1.208(rw,sync,no_subtree_check,no_root_squash,sec=sys) 192.168.1.209(rw,sync,no_subtree_check,no_root_squash,sec=sys)
+/tank/backups/etcd 192.168.1.205(rw,sync,no_subtree_check,no_root_squash,sec=sys) 192.168.1.206(rw,sync,no_subtree_check,no_root_squash,sec=sys) 192.168.1.207(rw,sync,no_subtree_check,no_root_squash,sec=sys)
+/tank/backups/secrets 192.168.1.205(rw,sync,no_subtree_check,no_root_squash,sec=sys)
+```
+
+- Aucune sauvegarde existante n'est déplacée : les sous-répertoires restent à
+  leur emplacement dans `tank/backups`, seuls les exports sont séparés.
+- Les montages des nœuds utilisent NFSv4.1 (`vers=4.1`) ; le pare-feu de `pve`
+  doit autoriser TCP `2049` uniquement depuis `192.168.1.205`–`209` et bloquer
+  `rpcbind`/`mountd` (111/20048) depuis les nœuds, en gardant l'accès
+  d'administration nécessaire à `showmount` si cet outil est utilisé.
+- Activer les snapshots ZFS avant toute modification et planifier leur création
+  quotidienne sur `pve`, par exemple avec un timer systemd :
+
+  ```bash
+  sudo zfs snapshot "tank/backups@auto-$(date +%Y%m%d-%H%M%S)"
+  sudo zfs list -t snapshot -o name,creation,used tank/backups
+  ```
+
+  Ne purger que les snapshots `tank/backups@auto-*` au-delà de la rétention
+  choisie (30 par défaut) ; ne jamais supprimer les snapshots manuels.
+
+- Migration : sauvegarder la configuration actuelle et l'appliquer hors créneau
+  de sauvegarde (`02:00`/`03:30`/`03:45`). Ajouter d'abord les trois exports
+  enfants en conservant temporairement le parent, déployer le rôle
+  `backup_mount` sur les nœuds (il démonte l'ancien `/mnt/backups` puis monte
+  `/mnt/backups/etcd` et `/mnt/backups/secrets`), vérifier que plus aucun client
+  n'utilise l'export parent, puis retirer `/tank/backups` et faire
+  `sudo exportfs -ra`. Le rechargement peut couper brièvement les montages NFS ;
+  vérifier aussitôt Longhorn et les rôles.
+
+### Vérification reproductible de l'export NFS
+
+`showmount -e` interroge `mountd` : si le pare-feu le bloque depuis le poste
+d'administration, l'exécuter autorisé depuis l'admin ou faire foi avec
+`exportfs -v` sur `pve`.
+
+```bash
+# Sur pve : exports, snapshots ZFS et ports NFS ouverts
+exportfs -v
+zfs list -t snapshot -o name,creation,used tank/backups
+sudo ss -lntup | grep -E ':(111|2049|20048)\b'
+
+# Liste des exports vue par un client autorisé pour showmount
+showmount -e 192.168.1.240
+
+# Sur chaque master : montage dédié etcd et écriture/lecture bénigne
+findmnt /mnt/backups/etcd
+p="/mnt/backups/etcd/.verif-$(hostname -s)-$(date +%s)"
+echo ok | sudo tee "$p" >/dev/null && sudo cat "$p" && sudo rm -f "$p"
+
+# Sur k3s-master-0 uniquement : montage dédié secrets et test bénin
+findmnt /mnt/backups/secrets
+p="/mnt/backups/secrets/.verif-$(hostname -s)-$(date +%s)"
+echo ok | sudo tee "$p" >/dev/null && sudo cat "$p" && sudo rm -f "$p"
+
+# Sur n'importe quel nœud : test bénin de l'export Longhorn
+sudo mkdir -p /mnt/verif-longhorn
+sudo mount -t nfs4 -o vers=4.1 192.168.1.240:/tank/backups/longhorn /mnt/verif-longhorn
+p="/mnt/verif-longhorn/.verif-$(hostname -s)-$(date +%s)"
+echo ok | sudo tee "$p" >/dev/null && sudo cat "$p" && sudo rm -f "$p"
+sudo umount /mnt/verif-longhorn
+sudo rmdir /mnt/verif-longhorn
+
+# Tests négatifs : ces deux montages doivent être refusés selon le nœud testé
+sudo mkdir -p /mnt/verif-refus
+# Sur un worker (ex. k3s-worker-0) ou un serveur non listé : refus attendu
+sudo mount -t nfs4 -o vers=4.1 192.168.1.240:/tank/backups/etcd /mnt/verif-refus
+# Sur un master autre que k3s-master-0 (ex. k3s-master-1) : refus attendu
+sudo mount -t nfs4 -o vers=4.1 192.168.1.240:/tank/backups/secrets /mnt/verif-refus
+sudo rmdir /mnt/verif-refus
+```
+
 ## Export hors site des snapshots etcd
 
 L'export est automatisé sur chaque master par le rôle Ansible `etcd_offsite` :
 le timer systemd `etcd-offsite-export.timer` s'exécute à 03:30, 30 minutes après
-le snapshot K3s de 03:00. Le rôle `backup_mount` monte au préalable le partage
-NFS `192.168.1.240:/tank/backups` sur `/mnt/backups`. Le script
+le snapshot K3s de 03:00. Le rôle `backup_mount` monte au préalable l'export
+dédié `192.168.1.240:/tank/backups/etcd` sur `/mnt/backups/etcd`. Le script
 `etcd-offsite-export` :
 
-1. vérifie que `/mnt/backups` est bien un point de montage NFS (refuse d'écrire
-   dans le répertoire local sinon) ;
+1. vérifie que `/mnt/backups/etcd` est bien un point de montage NFS (refuse
+   d'écrire dans le répertoire local sinon) ;
 2. sélectionne le snapshot le plus récent terminé dans `/var/backups/k3s-etcd` ;
 3. vérifie son intégrité avec `etcdutl snapshot status` ;
 4. le copie vers `/mnt/backups/etcd/<master>/` avec `rclone copy` ;
@@ -183,13 +277,15 @@ ce sont des fichiers BoltDB **sans extension**, pas des archives zip. Le filtre
 
 ### Prérequis (hors dépôt)
 
-- partage NFS `tank-backups` actif sur `pve` : export `/tank/backups` dans
-  `/etc/exports`, limité aux IP des nœuds (`192.168.1.205`–`209`), avec
-  `rw,sync,no_subtree_check,no_root_squash` ;
+- export NFS dédié `/tank/backups/etcd` actif sur `pve`, limité aux IP des
+  masters (`192.168.1.205`–`207`), avec
+  `rw,sync,no_subtree_check,no_root_squash,sec=sys` ;
 - répertoires `/tank/backups/etcd` (créé par Ansible) et
   `/tank/backups/longhorn` sur le pool ZFS `tank/backups` de `pve` ;
-- variables `backup_nfs_server`, `backup_nfs_export` et `backup_nfs_mount_path`
-  dans `ansible/group_vars/all.yml`. Aucun identifiant S3/MinIO n'est requis.
+- snapshots ZFS `tank/backups@auto-*` actifs et rétention vérifiée ;
+- variables `backup_nfs_server`, `backup_nfs_export_etcd`,
+  `backup_nfs_mount_path` et `backup_nfs_mount_etcd` dans
+  `ansible/group_vars/all.yml`. Aucun identifiant S3/MinIO n'est requis.
 
 ### Déploiement et contrôles
 
@@ -206,6 +302,7 @@ sudo tail -n 20 /var/log/rclone-etcd.log
 sudo systemctl list-timers etcd-offsite-export.timer
 
 # Contenu du partage et fichiers expirés
+findmnt /mnt/backups/etcd
 sudo ls -lh /mnt/backups/etcd/$(hostname -s)/
 sudo find /mnt/backups/etcd/$(hostname -s)/ -name 'etcd-snapshot-*' -mtime +30
 ```
@@ -257,9 +354,9 @@ redémarrage, `k3s secrets-encrypt status` doit afficher `All hashes match` sur
 les trois serveurs.
 
 > ⚠️ La clé ne doit **jamais** être déposée dans `tank-backups` (ni dans
-> `/mnt/backups`) : un snapshot chiffré et sa clé au même endroit annulent la
-> protection. Elle est conservée dans le coffre hors ligne, comme la clé age
-> escrow.
+> `/mnt/backups/etcd`, `/mnt/backups/secrets` ou `/mnt/backups/longhorn`) : un
+> snapshot chiffré et sa clé au même endroit annulent la protection. Elle est
+> conservée dans le coffre hors ligne, comme la clé age escrow.
 
 ### Sauvegarde de la clé
 
@@ -434,7 +531,8 @@ suffit pas à lire les secrets.
 
 Prérequis (hors dépôt) :
 
-- partage NFS `tank-backups` actif sur `pve` et monté sur `/mnt/backups` par le
+- export NFS dédié `/tank/backups/secrets` actif sur `pve`, limité à
+  `192.168.1.205` (`k3s-master-0`), et monté sur `/mnt/backups/secrets` par le
   rôle `backup_mount` (répertoire `/tank/backups/secrets/k8s` créé par
   Ansible) ;
 - `sops_escrow_recipient` dans `ansible/group_vars/all.yml`, identique au
@@ -443,6 +541,7 @@ Prérequis (hors dépôt) :
 Contrôles :
 
 ```bash
+findmnt /mnt/backups/secrets
 sudo DRY_RUN=1 /usr/local/sbin/secrets-backup
 sudo systemctl start secrets-backup.service
 sudo journalctl -u secrets-backup.service -n 50 --no-pager
@@ -563,16 +662,18 @@ flux reconcile kustomization infra-controllers --with-source
 
 ### Rotation des identifiants de sauvegarde
 
-Les sauvegardes n'utilisent plus d'identifiants MinIO/S3 : Longhorn monte la
-cible NFS `nfs://192.168.1.240:/tank/backups/longhorn` sans secret et les rôles
-Ansible écrivent sur le montage NFS `/mnt/backups`. Il n'y a donc plus de clés
+Les sauvegardes n'utilisent plus d'identifiants MinIO/S3 : Longhorn monte
+l'export NFS dédié `nfs://192.168.1.240:/tank/backups/longhorn` sans secret et
+les rôles Ansible écrivent sur les exports dédiés montés dans
+`/mnt/backups/etcd` et `/mnt/backups/secrets`. Il n'y a donc plus de clés
 `minio-backup-secret`, `minio_etcd_*` ou `minio_secrets_*` à faire tourner.
 
 Si l'accès au partage change (nouvelle IP ou nouvel export), mettre à jour
-`backup_nfs_server` / `backup_nfs_export` dans `ansible/group_vars/all.yml`,
-l'URL dans `flux/infrastructure/configs/longhorn/backup-target.yml`, puis
-réconcilier Flux et relancer les rôles `backup_mount`, `etcd_offsite` et
-`secrets_backup`. Vérifier ensuite un backup Longhorn et un export etcd.
+`backup_nfs_server` et les variables `backup_nfs_export_*` /
+`backup_nfs_mount_*` dans `ansible/group_vars/all.yml`, l'URL dans
+`flux/infrastructure/configs/longhorn/backup-target.yml`, puis réconcilier
+Flux et relancer les rôles `backup_mount`, `etcd_offsite` et `secrets_backup`.
+Vérifier ensuite un backup Longhorn et un export etcd.
 
 Ne jamais utiliser `sops set '["..."]' "valeur"` : la valeur apparaîtrait dans
 l'historique du shell et les arguments du processus. Utiliser `sops edit` ou
@@ -710,8 +811,8 @@ snapshot non vérifié.
 
 ### Restauration complète (cluster jetable)
 
-1. Récupérer le snapshot depuis `tank-backups` (sur un master où `/mnt/backups`
-   est monté) et vérifier son intégrité :
+1. Récupérer le snapshot depuis `tank-backups` (sur un master où
+   `/mnt/backups/etcd` est monté) et vérifier son intégrité :
 
 ```bash
 sudo cp /mnt/backups/etcd/<master>/<snapshot> \

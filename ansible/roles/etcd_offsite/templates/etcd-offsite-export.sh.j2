@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Export hors site des snapshots etcd vers le partage tank-backups sur pve.
-# Généré par Ansible (rôle etcd_offsite) : ne pas modifier à la main.
+# Export hors site des snapshots etcd vers l'export NFS dédié tank-backups/etcd
+# sur pve. Généré par Ansible (rôle etcd_offsite) : ne pas modifier à la main.
 #
 # Les snapshots K3s sont des fichiers BoltDB bruts, sans extension. Ils sont
-# vérifiés avec etcdutl avant l'envoi, puis copiés avec rclone vers le partage
-# NFS monté dans /mnt/backups. La rétention distante est appliquée avec
+# vérifiés avec etcdutl avant l'envoi, puis copiés avec rclone vers l'export
+# NFS monté dans /mnt/backups/etcd. La rétention distante est appliquée avec
 # rclone delete --min-age.
 set -euo pipefail
 
 readonly SNAPSHOT_DIR="{{ etcd_offsite_snapshot_dir }}"
 readonly MOUNT_DIR="{{ etcd_offsite_backup_mount }}"
+readonly MOUNT_CHECK="{{ etcd_offsite_mount_check }}"
 REMOTE="${MOUNT_DIR}/{{ etcd_offsite_remote_subdir }}/$(hostname -s)"
 readonly REMOTE
 readonly RETENTION_DAYS="{{ etcd_offsite_retention_days }}"
@@ -69,8 +70,8 @@ EOF
 trap 'rc=$?; write_metrics' EXIT
 
 # Ne jamais écrire dans le point de montage local si le NFS n'est pas monté.
-if ! mountpoint -q "${MOUNT_DIR}"; then
-  echo "Partage de sauvegardes non monté : ${MOUNT_DIR}" >&2
+if ! mountpoint -q "${MOUNT_CHECK}"; then
+  echo "Export NFS etcd non monté : ${MOUNT_CHECK}" >&2
   exit 1
 fi
 mkdir -p "${REMOTE}"

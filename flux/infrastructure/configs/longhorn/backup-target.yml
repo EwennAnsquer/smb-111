@@ -5,7 +5,8 @@ metadata:
   name: default
   namespace: longhorn-system
 spec:
-  # Partage NFS exposé par pve depuis le pool ZFS tank-backups.
+  # Export NFS dédié exposé par pve depuis le pool ZFS tank-backups, limité
+  # aux cinq nœuds du cluster (les pods Longhorn peuvent être schedulés partout).
   # Longhorn monte directement ce sous-répertoire : aucun identifiant S3.
   backupTargetURL: "nfs://192.168.1.240:/tank/backups/longhorn"
   pollInterval: "5m0s"

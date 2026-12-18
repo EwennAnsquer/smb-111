@@ -49,9 +49,10 @@ Le cluster utilise le DNS interne (`192.168.1.105`) comme résolveur pour :
 - les images et charts tirés depuis Internet par Kubernetes, Flux et Helm.
 
 Les sauvegardes n'utilisent plus MinIO ni de nom DNS dédié : Longhorn, l'export
-etcd et la sauvegarde des secrets écrivent directement sur le partage NFS
-`192.168.1.240:/tank/backups` (pool ZFS `tank/backups` de `pve`). Aucun
-`coredns-custom` n'est déployé.
+etcd et la sauvegarde des secrets écrivent directement sur des exports NFS
+dédiés de `192.168.1.240` (`/tank/backups/longhorn`, `/tank/backups/etcd`,
+`/tank/backups/secrets`), limités aux seuls nœuds nécessaires dans le pool ZFS
+`tank/backups` de `pve`. Aucun `coredns-custom` n'est déployé.
 
 Une panne DNS provoque des `ImagePullBackOff`, des volumes Longhorn `degraded`
 et l'échec des certificats. Détails et vérifications :
@@ -173,7 +174,7 @@ Sur **chaque** hôte :
 
 Les secrets de configuration sont versionnés directement dans le dépôt sous forme chiffrée. **Aucun fichier de modèle `.example` n'est nécessaire.**
 
-Les secrets générés par le cluster (`authelia-oidc`, `sops-age`) ne peuvent pas être versionnés : ils sont exportés chaque nuit par le rôle `secrets_backup`, chiffrés avec la clé age de secours et copiés sur le partage NFS `tank-backups` de `pve` (`/tank/backups/secrets/k8s/`). Leur restauration est décrite dans `docs/sauvegardes-restauration.md`.
+Les secrets générés par le cluster (`authelia-oidc`, `sops-age`) ne peuvent pas être versionnés : ils sont exportés chaque nuit par le rôle `secrets_backup`, chiffrés avec la clé age de secours et copiés sur l'export NFS dédié `tank-backups/secrets` de `pve` (monté sur `/mnt/backups/secrets`, archives dans `k8s/`). Leur restauration est décrite dans `docs/sauvegardes-restauration.md`.
 
 ### Fichiers de secrets du projet :
 - **Terraform :** `terraform/secrets.enc.tfvars.json` (Contient les tokens API Proxmox par hôte et les accès).
@@ -368,11 +369,11 @@ une nouvelle clé primaire, puis reprendre la procédure ci-dessus. Ne jamais
 supprimer la clé escrow après une rotation : elle reste le destinataire de
 secours.
 
-Les sauvegardes n'utilisent plus d'identifiants MinIO/S3 : Longhorn monte la
-cible NFS `tank-backups` sans secret, et les rôles Ansible écrivent sur le
-montage `/mnt/backups`. Seules la clé age primaire et la clé escrow doivent
-être conservées et tournées selon les procédures ci-dessus et dans
-`docs/sauvegardes-restauration.md`.
+Les sauvegardes n'utilisent plus d'identifiants MinIO/S3 : Longhorn monte
+l'export NFS dédié `tank-backups/longhorn` sans secret, et les rôles Ansible
+écrivent sur les montages dédiés `/mnt/backups/etcd` et `/mnt/backups/secrets`.
+Seules la clé age primaire et la clé escrow doivent être conservées et tournées
+selon les procédures ci-dessus et dans `docs/sauvegardes-restauration.md`.
 
 ### Visibilité du dépôt et rotation des jetons
 
@@ -647,11 +648,11 @@ Le script supprime le cache `~/.kube/cache/oidc-login` ; la prochaine commande k
 
 ## 💾 SAUVEGARDES ET RESTAURATION
 
-- **Emplacement commun** : pool ZFS `tank/backups` de l'hôte Proxmox `pve` (`192.168.1.240`), exporté en NFS uniquement aux nœuds du cluster (`192.168.1.205`–`209`). Longhorn monte `nfs://192.168.1.240:/tank/backups/longhorn` ; les rôles Ansible montent `/tank/backups` sur `/mnt/backups`.
-- **Longhorn** : RecurringJob `daily-backup` à 02:00 sur tous les volumes du groupe `default`, 14 backups quotidiens incrémentaux par volume sur la cible NFS `tank-backups` (aucun secret S3).
-- **etcd** : snapshot automatique à 03:00 sur chaque master (14 conservés dans `/var/backups/k3s-etcd`), export automatisé à 03:30 par le rôle Ansible `etcd_offsite` vers `/mnt/backups/etcd/<master>/` (rétention 30 jours, copie vérifiée avec `etcdutl`). L'ancien répertoire `/var/lib/rancher/k3s/server/db/snapshots` peut encore contenir des snapshots historiques : son nettoyage est **manuel** (voir [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md#ancien-répertoire-de-snapshots)).
+- **Emplacement commun** : pool ZFS `tank/backups` de l'hôte Proxmox `pve` (`192.168.1.240`), avec des exports NFS dédiés et séparés : `/tank/backups/longhorn` pour les 5 nœuds (`192.168.1.205`–`209`, Longhorn), `/tank/backups/etcd` pour les 3 masters (`205`–`207`) et `/tank/backups/secrets` pour `k3s-master-0` (`205`). L'export parent `/tank/backups` n'est pas exposé ; les sauvegardes existantes ne sont pas déplacées. Des snapshots ZFS automatiques `tank/backups@auto-*` (rétention 30) sont prévus sur `pve`. Détails et justification de `no_root_squash` : [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md#durcissement-de-lexport-nfs-sur-pve-hors-dépôt).
+- **Longhorn** : RecurringJob `daily-backup` à 02:00 sur tous les volumes du groupe `default`, 14 backups quotidiens incrémentaux par volume sur l'export NFS dédié `nfs://192.168.1.240:/tank/backups/longhorn` (aucun secret S3).
+- **etcd** : snapshot automatique à 03:00 sur chaque master (14 conservés dans `/var/backups/k3s-etcd`), export automatisé à 03:30 par le rôle Ansible `etcd_offsite` vers `/mnt/backups/etcd/<master>/` (export NFS dédié, rétention 30 jours, copie vérifiée avec `etcdutl`). L'ancien répertoire `/var/lib/rancher/k3s/server/db/snapshots` peut encore contenir des snapshots historiques : son nettoyage est **manuel** (voir [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md#ancien-répertoire-de-snapshots)).
 - **Secrets Kubernetes** : chiffrés au repos dans etcd (`secrets-encryption: true`, AES-CBC). La clé `encryption-config.json` est sauvegardée avec le jeton etcd dans le coffre hors ligne, jamais dans `tank-backups` ni dans Git ; sans elle, un snapshot ne permet pas de relire les Secrets. Activation, rotation et restauration : [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md).
-- **Secrets générés** (`authelia-oidc`, `sops-age`) : archive chiffrée age escrow envoyée à 03:45 sur `/mnt/backups/secrets/k8s/` (rétention 90 jours).
+- **Secrets générés** (`authelia-oidc`, `sops-age`) : archive chiffrée age escrow envoyée à 03:45 sur `/mnt/backups/secrets/k8s/` (export NFS dédié, rétention 90 jours).
 - Alertes de sauvegarde dans le groupe `smb-111.backups` : `LonghornBackupFailed`,
   `LonghornBackupTooOld`, `LonghornVolumeNeverBackedUp`,
   `LonghornBackupTargetUnavailable`, `LonghornBackupMetricsMissing`,

@@ -1,6 +1,6 @@
 ---
-# Rôle etcd_offsite : export quotidien des snapshots etcd vers le partage
-# NFS tank-backups hébergé sur pve (192.168.1.240:/tank/backups).
+# Rôle etcd_offsite : export quotidien des snapshots etcd vers l'export NFS
+# dédié hébergé sur pve (192.168.1.240:/tank/backups/etcd), limité aux masters.
 #
 # Les snapshots K3s ne sont pas compressés : ce sont des fichiers BoltDB bruts,
 # sans extension. Le filtre rclone porte donc sur "etcd-snapshot-*" et non sur
@@ -20,8 +20,11 @@ etcd_offsite_etcdutl_cache: /var/cache/etcdutl
 etcd_offsite_etcdutl_dir: "/opt/etcd-v{{ etcd_offsite_etcdutl_version }}"
 etcd_offsite_etcdutl_bin: /usr/local/bin/etcdutl
 
-# Partage NFS monté par le rôle backup_mount (tank-backups sur pve).
+# Export NFS dédié monté par le rôle backup_mount (tank-backups/etcd sur pve).
+# MOUNT_DIR reste le parent local pour conserver /mnt/backups/etcd/<master> ;
+# MOUNT_CHECK vérifie que le sous-export dédié est bien monté.
 etcd_offsite_backup_mount: "{{ backup_nfs_mount_path }}"
+etcd_offsite_mount_check: "{{ backup_nfs_mount_etcd }}"
 etcd_offsite_remote_subdir: etcd
 etcd_offsite_cache_dir: /var/cache/rclone
 etcd_offsite_log_file: /var/log/rclone-etcd.log

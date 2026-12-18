@@ -40,16 +40,27 @@ local_kubeconfig: "{{ lookup('env', 'HOME') }}/.kube/config-k3s"
 
 # --- Sauvegardes sur Proxmox pve (tank-backups) ---
 # Les sauvegardes du cluster (snapshots etcd, secrets, volumes Longhorn) sont
-# écrites dans le pool ZFS tank-backups de pve (192.168.1.240), exporté en NFS
-# aux nœuds du cluster. Le montage /mnt/backups est géré par le rôle
-# backup_mount ; Longhorn monte directement le sous-répertoire longhorn via sa
-# cible de backup NFS. Les snapshots locaux restent dans /var/backups/k3s-etcd
-# sur chaque master ; l'ancien répertoire
-# /var/lib/rancher/k3s/server/db/snapshots n'est pas nettoyé automatiquement
-# (voir docs/sauvegardes-restauration.md).
+# écrites dans le pool ZFS tank-backups de pve (192.168.1.240). Chaque usage a
+# son propre export NFS, limité strictement aux nœuds nécessaires :
+#   - /tank/backups/longhorn : 192.168.1.205-209 (pods Longhorn) ;
+#   - /tank/backups/etcd : masters 192.168.1.205-207 (rôle etcd_offsite) ;
+#   - /tank/backups/secrets : k3s-master-0 192.168.1.205 (rôle secrets_backup).
+# L'export parent /tank/backups n'est pas exposé. Les montages
+# /mnt/backups/etcd et /mnt/backups/secrets sont gérés par le rôle backup_mount ;
+# Longhorn monte directement le sous-répertoire longhorn via sa cible de backup
+# NFS. Les options d'export gardent no_root_squash : les rôles Ansible écrivent
+# en root avec des répertoires 0700 et Longhorn monte la cible depuis ses pods
+# root. Les snapshots locaux restent dans /var/backups/k3s-etcd sur chaque
+# master ; l'ancien répertoire /var/lib/rancher/k3s/server/db/snapshots n'est
+# pas nettoyé automatiquement (voir docs/sauvegardes-restauration.md).
 backup_nfs_server: "192.168.1.240"
 backup_nfs_export: "/tank/backups"
+backup_nfs_export_longhorn: "{{ backup_nfs_export }}/longhorn"
+backup_nfs_export_etcd: "{{ backup_nfs_export }}/etcd"
+backup_nfs_export_secrets: "{{ backup_nfs_export }}/secrets"
 backup_nfs_mount_path: "/mnt/backups"
+backup_nfs_mount_etcd: "{{ backup_nfs_mount_path }}/etcd"
+backup_nfs_mount_secrets: "{{ backup_nfs_mount_path }}/secrets"
 
 # --- Sauvegarde des secrets non versionnés ---
 # Clé publique age de secours (escrow). La clé privée correspondante est
