@@ -42,8 +42,7 @@ décrites dans [docs/securite-reseau.md](docs/securite-reseau.md).
 
 ### Dépendance DNS interne
 
-Le cluster utilise le DNS interne (`192.168.1.105` et `192.168.1.220`) comme
-résolveurs pour :
+Le cluster utilise le DNS interne (`192.168.1.105`) comme résolveur pour :
 
 - `acme-v02.api.letsencrypt.org` et `api.ovh.com` : émission des certificats
   par cert-manager (ACME / API OVH) ;

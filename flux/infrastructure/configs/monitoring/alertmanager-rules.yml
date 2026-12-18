@@ -232,7 +232,7 @@ spec:
             severity: warning
           annotations:
             summary: "Healthcheck CoreDNS en échec"
-            description: "Au moins un healthcheck d'upstream CoreDNS a échoué dans les 5 dernières minutes. Vérifier les résolveurs 192.168.1.105/192.168.1.220 et la connectivité réseau."
+            description: "Au moins un healthcheck d'upstream CoreDNS a échoué dans les 5 dernières minutes. Vérifier le résolveur 192.168.1.105 et la connectivité réseau."
 
         # Timeouts upstream -> SERVFAIL. Seuil : 5 % des réponses sur 5 minutes.
         - alert: CoreDNSServfailRateHigh
@@ -246,7 +246,7 @@ spec:
             severity: critical
           annotations:
             summary: "CoreDNS renvoie plus de 5 % de SERVFAIL"
-            description: "Le taux de SERVFAIL dépasse 5 % depuis 5 minutes : vérifier les upstreams (192.168.1.105/192.168.1.220) et les logs CoreDNS."
+            description: "Le taux de SERVFAIL dépasse 5 % depuis 5 minutes : vérifier les upstreams (192.168.1.105) et les logs CoreDNS."
 
     - name: smb-111.storage
       rules:

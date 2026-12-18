@@ -54,3 +54,74 @@
     owner: root
     group: root
     mode: '0755'
+
+# ---------- Résolveurs DNS ----------
+# Terraform injecte dns_servers dans cloud-init, mais les VMs existantes
+# peuvent conserver un ancien résolveur ou en hériter de l'hôte Proxmox.
+# Netplan fusionne les listes de nameservers : on retire donc de
+# 50-cloud-init.yaml les adresses IPv4 non déclarées avant d'appliquer.
+- name: Retirer les résolveurs DNS non déclarés de la configuration netplan
+  ansible.builtin.replace:
+    path: /etc/netplan/50-cloud-init.yaml
+    regexp: '(?m)^        - (?!(?:{{ dns_servers | map("regex_escape") | join("|") }})$)\d{1,3}(?:\.\d{1,3}){3}$\n'
+    replace: ''
+  notify: Appliquer la configuration réseau
+  tags: [dns]
+
+- name: S'assurer que les résolveurs DNS déclarés sont présents dans netplan
+  ansible.builtin.lineinfile:
+    path: /etc/netplan/50-cloud-init.yaml
+    regexp: '^        - {{ item | regex_escape }}$'
+    insertafter: '^        addresses:$'
+    line: '        - {{ item }}'
+  loop: "{{ dns_servers }}"
+  notify: Appliquer la configuration réseau
+  tags: [dns]
+
+# Les annonces RA du routeur peuvent ajouter des résolveurs IPv6 (RDNSS) que
+# l'on ne veut pas voir réapparaître dans /run/systemd/resolve/resolv.conf.
+- name: Créer le répertoire de surcharge systemd-networkd
+  ansible.builtin.file:
+    path: "/etc/systemd/network/10-netplan-{{ common_dns_interface }}.network.d"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [dns]
+
+- name: Ignorer les résolveurs DNS annoncés par IPv6 (RDNSS)
+  ansible.builtin.copy:
+    dest: "/etc/systemd/network/10-netplan-{{ common_dns_interface }}.network.d/10-dns.conf"
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Résolveurs gérés par Ansible (common) : seuls dns_servers sont utilisés.
+      [IPv6AcceptRA]
+      UseDNS=no
+      [DHCPv6]
+      UseDNS=no
+  notify: Appliquer la configuration réseau
+  tags: [dns]
+
+- name: Appliquer immédiatement la configuration DNS
+  ansible.builtin.meta: flush_handlers
+  tags: [dns]
+
+- name: Lire les résolveurs effectivement configurés
+  ansible.builtin.command: grep '^nameserver' /run/systemd/resolve/resolv.conf
+  register: common_dns_resolv_conf
+  changed_when: false
+  when: not ansible_check_mode
+  tags: [dns]
+
+- name: Vérifier que seuls les résolveurs déclarés sont utilisés
+  ansible.builtin.assert:
+    that:
+      - common_dns_resolv_conf.stdout_lines | map('regex_replace', '^nameserver ', '') | list == dns_servers
+    fail_msg: >-
+      Résolveurs effectifs inattendus sur {{ inventory_hostname }} :
+      {{ common_dns_resolv_conf.stdout_lines | join(', ') }}
+      (attendu : {{ dns_servers | join(', ') }}).
+  when: not ansible_check_mode
+  tags: [dns]

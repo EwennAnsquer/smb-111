@@ -33,6 +33,19 @@ variable "proxmox_api_tokens" {
 
 variable "gateway" { type = string }
 
+variable "dns_servers" {
+  description = "Résolveurs DNS IPv4 injectés par cloud-init dans les VMs (192.168.1.220 retiré car injoignable)"
+  type        = list(string)
+
+  validation {
+    condition = (
+      length(var.dns_servers) > 0 &&
+      alltrue([for server in var.dns_servers : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", server))])
+    )
+    error_message = "dns_servers doit contenir au moins une adresse IPv4 valide."
+  }
+}
+
 variable "ssh_private_key_path" {
   description = "Clé privée SSH utilisée par le provider Proxmox et l'inventaire Ansible (chemin local, non secret)"
   type        = string

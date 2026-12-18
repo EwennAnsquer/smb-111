@@ -158,11 +158,19 @@ Flux, jamais par une modification directe de `kube-system/coredns`.
 Les nœuds utilisent systemd-resolved. `resolv-conf:
 /run/systemd/resolve/resolv.conf` est fixé dans la configuration k3s (serveur
 et agent) pour que kubelet et CoreDNS n'héritent jamais du stub
-`127.0.0.53`. Les résolveurs réels sont `192.168.1.105` et `192.168.1.220`.
+`127.0.0.53`. Le seul résolveur réel est `192.168.1.105` ; `192.168.1.220`
+a été retiré le 16/12/2026 car injoignable.
+
+Terraform injecte `dns_servers` dans cloud-init (`initialization.dns`) pour
+les VMs créées ou recréées, et le rôle Ansible `common` harmonise les nœuds
+existants : retrait des résolveurs IPv4 non déclarés dans
+`/etc/netplan/50-cloud-init.yaml`, désactivation des RDNSS IPv6 et contrôle
+de `/run/systemd/resolve/resolv.conf`. La configuration DNS de CoreDNS reste
+gérée par k3s et n'est pas modifiée par ces rôles.
 
 ### Dépendance DNS interne (OVH, ACME, images)
 
-Le cluster utilise le DNS interne (`192.168.1.105` et `192.168.1.220`) pour
+Le cluster utilise le DNS interne (`192.168.1.105`) pour
 plusieurs usages critiques :
 
 - **OVH / ACME** : cert-manager doit résoudre

@@ -127,6 +127,9 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes" {
         gateway = var.gateway
       }
     }
+    dns {
+      servers = var.dns_servers
+    }
     user_account {
       username = "debian"
       keys     = [trimspace(file(var.ssh_public_key_path))]
@@ -175,6 +178,9 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes_asus" {
         gateway = var.gateway
       }
     }
+    dns {
+      servers = var.dns_servers
+    }
     user_account {
       username = "debian"
       keys     = [trimspace(file(var.ssh_public_key_path))]
@@ -222,6 +228,9 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes_pve" {
         address = "${each.value.ip}/24"
         gateway = var.gateway
       }
+    }
+    dns {
+      servers = var.dns_servers
     }
     user_account {
       username = "debian"

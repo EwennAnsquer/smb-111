@@ -1,0 +1,12 @@
+---
+- name: Appliquer la configuration réseau
+  ansible.builtin.command: netplan apply
+  changed_when: true
+  listen: Appliquer la configuration réseau
+  tags: [dns]
+
+- name: Vider le cache DNS de systemd-resolved
+  ansible.builtin.command: resolvectl flush-caches
+  changed_when: true
+  listen: Appliquer la configuration réseau
+  tags: [dns]

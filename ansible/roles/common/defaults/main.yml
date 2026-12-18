@@ -7,3 +7,7 @@ common_packages:
   - util-linux
   - grep
   - gawk
+
+
+# Interface réseau des VMs (netplan génère 10-netplan-eth0.network).
+common_dns_interface: "eth0"

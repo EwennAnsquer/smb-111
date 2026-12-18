@@ -74,3 +74,10 @@ node_exporter_textfile_dir: /var/lib/node-exporter/textfile
 #
 # La clé privée escrow (sops_escrow_recipient) ne doit jamais être ajoutée
 # ici : elle reste dans le coffre hors ligne.
+
+# --- DNS des nœuds ---
+# Résolveurs configurés dans cloud-init (Terraform) et vérifiés par le rôle
+# common. 192.168.1.220 a été retiré : injoignable, il provoquait des délais
+# ou des échecs de résolution. Seul 192.168.1.105 reste utilisé.
+dns_servers:
+  - "192.168.1.105"
