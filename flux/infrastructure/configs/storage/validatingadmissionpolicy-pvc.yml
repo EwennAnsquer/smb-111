@@ -1,8 +1,9 @@
 ---
-# Garde-fou : un PVC ne doit jamais atterrir sur local-path. Cette classe
-# stocke les données sur un seul nœud, sans réplication ni sauvegarde
-# Longhorn. Longhorn est la cible ; tant que son disque n'est pas augmenté,
-# les PVC doivent spécifier explicitement storageClassName: longhorn.
+# Garde-fou : tout nouveau PVC doit utiliser explicitement Longhorn. La classe
+# local-path (défaut k3s) stocke les données sur un seul nœud, sans réplication
+# ni sauvegarde Longhorn. La politique applique donc une liste blanche : seule
+# storageClassName: longhorn est acceptée ; toute autre classe (local-path,
+# longhorn-static) ou l'absence du champ est refusée.
 #
 # La politique ne s'applique qu'à la création : les PVC existants ne sont pas
 # modifiés (aucune migration de données sans plan dédié).
@@ -20,10 +21,12 @@ spec:
         resources: ["persistentvolumeclaims"]
         scope: Namespaced
   validations:
-    - expression: object.spec.storageClassName != "local-path"
+    - expression: has(object.spec.storageClassName) && object.spec.storageClassName == "longhorn"
       message: >-
-        La classe local-path n'est ni répliquée ni sauvegardée. Utiliser
-        storageClassName: longhorn.
+        storageClassName doit valoir explicitement "longhorn" : c'est la seule
+        classe répliquée (x2) et sauvegardée par Longhorn. Les classes
+        local-path et longhorn-static, comme l'absence de storageClassName,
+        sont refusées.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

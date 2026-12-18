@@ -342,14 +342,19 @@ volume local au nœud, ni répliqué ni sauvegardé.
 ### Garde-fou
 
 Le `ValidatingAdmissionPolicy` `pvc-refuse-local-path`
-(`flux/infrastructure/configs/storage/`) refuse à la création tout PVC dont
-`storageClassName` vaut `local-path`. Les PVC existants ne sont pas modifiés :
-aucune migration de données n'est faite sans plan dédié.
+(`flux/infrastructure/configs/storage/`) applique une liste blanche : à la
+création, `storageClassName` doit valoir `longhorn`. Toute autre valeur
+(`local-path`, `longhorn-static`, ...) est refusée, avec un message explicite.
+`longhorn-static` n'est volontairement pas autorisée : aucun PVC statique
+légitime n'existe dans le dépôt, et le test de restauration de
+`docs/sauvegardes-restauration.md` utilise `longhorn`. Les PVC existants ne
+sont pas modifiés : aucune migration de données n'est faite sans plan dédié.
 
 `local-path` est annotée par défaut par k3s : elle n'est pas patchée depuis
 Flux (même logique que le ConfigMap CoreDNS géré par k3s). Tant que
-`persistence.defaultClass` reste `false` dans le HelmRelease Longhorn, tout
-nouveau PVC doit donc spécifier explicitement `storageClassName: longhorn`.
+`persistence.defaultClass` reste `false` dans le HelmRelease Longhorn, un PVC
+sans `storageClassName` est defaulté en `local-path` avant la VAP, puis refusé.
+Tout nouveau PVC doit donc spécifier explicitement `storageClassName: longhorn`.
 
 ### Bascule de la classe par défaut
 
@@ -361,8 +366,11 @@ La bascule est prévue en trois temps :
 3. `persistence.defaultClass: true` dans le HelmRelease Longhorn, une fois
    l'espace vérifié sur les cinq nœuds.
 
-À ce moment-là, un PVC sans `storageClassName` ira sur Longhorn (la classe par
-défaut la plus récente) et le VAP continuera de refuser `local-path`.
+La bascule n'est pas nécessaire au garde-fou : la liste blanche impose déjà
+`longhorn`. Si elle est faite, un PVC sans `storageClassName` sera defaulté en
+`longhorn` avant la VAP et accepté : il utilisera bien Longhorn, mais le champ
+ne sera plus explicitement requis. Pour conserver cette exigence, laisser
+`persistence.defaultClass` à `false`.
 
 ### Capacité et décision
 
@@ -387,15 +395,64 @@ Alertes associées (groupe `smb-111.storage`) :
 - `LonghornDiskUnschedulable` : disque Longhorn ne peut plus recevoir de
   réplicas ;
 - `PersistentVolumeClaimSpaceHigh` : PVC utilisé à plus de 85 % ;
-- `PersistentVolumeClaimNotBackedUp` : PVC encore sur `local-path`.
+- `PersistentVolumeClaimNotBackedUp` : PVC existant encore sur `local-path`.
 
 Vérification :
 
 ```bash
 kubectl get sc
 kubectl get validatingadmissionpolicy pvc-refuse-local-path
+kubectl get validatingadmissionpolicybinding pvc-refuse-local-path \
+  -o jsonpath='{.spec.validationActions}{"\n"}'
 kubectl -n longhorn-system get nodes.longhorn.io
 kubectl top nodes
+```
+
+### Test de la politique
+
+Les tests suivants utilisent `--dry-run=server` : aucune ressource n'est créée.
+
+```bash
+# PVC local-path : refus attendu
+kubectl apply --dry-run=server -n default -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vap-test-local-path
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+# PVC sans classe : refus attendu (defaulté en local-path)
+kubectl apply --dry-run=server -n default -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vap-test-no-class
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+# PVC longhorn : acceptation attendue
+kubectl apply --dry-run=server -n default -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vap-test-longhorn
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
+EOF
 ```
 
 ## Vérification
