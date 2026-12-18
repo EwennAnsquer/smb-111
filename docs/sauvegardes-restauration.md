@@ -38,7 +38,7 @@ de restaurer des données supprimées ou altérées via NFS.
 | Clé de chiffrement des Secrets K3s (`encryption-config.json`, `encryption-state.json`) | Copie scellée avec le jeton etcd | À l'activation et à chaque rotation | — | Coffre hors ligne (jamais `tank-backups`, jamais Git) |
 | Secrets générés (`authelia-oidc`, `sops-age`) | `secrets-backup.timer` (rôle Ansible `secrets_backup`) : archive chiffrée age escrow | Tous les jours à 03:45 | 90 jours | `/mnt/backups/secrets/k8s/` sur `tank-backups` (`pve`) |
 | Clé age de secours (escrow) | Copie manuelle scellée, hors ligne | À chaque rotation | — | Coffre séparé, deux lieux physiques |
-| Sauvegardes NFS (toutes) | Snapshots ZFS automatiques sur `pve` | Quotidien (timer à définir sur `pve`) | 30 snapshots `auto-*` | `tank/backups@auto-*` sur `pve` |
+| Sauvegardes NFS (toutes) | Snapshots ZFS automatiques sur `pve` (`snapshot-tank-backups.timer`) | Quotidien à 04:30 | 30 snapshots `auto-*` | `tank/backups@auto-*` sur `pve` |
 
 Le RecurringJob `daily-backup` appartient au groupe `default` : Longhorn
 l'applique automatiquement à tout volume qui n'a pas de `recurringJobSelector`
@@ -193,7 +193,9 @@ Les exports sont définis dans `/etc/exports.d/tank-backups.exports` (ou
 - Les montages des nœuds utilisent NFSv4.1 (`vers=4.1`) ; le pare-feu de `pve`
   doit autoriser TCP `2049` uniquement depuis `192.168.1.205`–`209` et bloquer
   `rpcbind`/`mountd` (111/20048) depuis les nœuds, en gardant l'accès
-  d'administration nécessaire à `showmount` si cet outil est utilisé.
+  d'administration nécessaire à `showmount` si cet outil est utilisé. Sur `pve`,
+  la table nftables dédiée `inet nfs_backups` dans `/etc/nftables.conf` applique
+  ces règles sans modifier SSH ni l'interface Proxmox.
 - Activer les snapshots ZFS avant toute modification et planifier leur création
   quotidienne sur `pve`, par exemple avec un timer systemd :
 
@@ -211,8 +213,18 @@ Les exports sont définis dans `/etc/exports.d/tank-backups.exports` (ou
   `backup_mount` sur les nœuds (il démonte l'ancien `/mnt/backups` puis monte
   `/mnt/backups/etcd` et `/mnt/backups/secrets`), vérifier que plus aucun client
   n'utilise l'export parent, puis retirer `/tank/backups` et faire
-  `sudo exportfs -ra`. Le rechargement peut couper brièvement les montages NFS ;
-  vérifier aussitôt Longhorn et les rôles.
+  `sudo exportfs -ra`. Après le retrait du parent, remonter les sous-exports sur
+  les nœuds pour éviter les *stale file handles* :
+
+  ```bash
+  ansible -i ansible/inventory.ini masters -become -m systemd \
+    -a 'name=mnt-backups-etcd.mount state=restarted daemon_reload=true'
+  ansible -i ansible/inventory.ini k3s-master-0 -become -m systemd \
+    -a 'name=mnt-backups-secrets.mount state=restarted daemon_reload=true'
+  ```
+
+  Le rechargement peut couper brièvement les montages NFS ; vérifier aussitôt
+  Longhorn et les rôles.
 
 ### Vérification reproductible de l'export NFS
 
