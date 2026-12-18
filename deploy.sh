@@ -80,16 +80,15 @@ if [ "$(git -C "$PROJECT_DIR" rev-parse HEAD)" != "$(git -C "$PROJECT_DIR" rev-p
   exit 1
 fi
 
-# 0 bis. Mode fresh : supprimer les gotk-* pour forcer un nouveau bootstrap Flux
+# 0 bis. Mode fresh : forcer un nouveau bootstrap Flux
 if [ "$FRESH_INSTALL" = "1" ]; then
-  FLUX_PATH="$PROJECT_DIR/flux/clusters/prod" # doit correspondre à target_path dans group_vars/all.yml
   KUBECONFIG_LOCAL="${KUBECONFIG:-$HOME/.kube/config-k3s}"
 
   echo -e "\nMode FRESH_INSTALL : préparation d'un nouveau bootstrap Flux."
   echo "Ce mode ne détruit ni les VMs, ni les volumes Longhorn, ni les données."
   echo "Il suppose que le cluster a déjà été détruit (terraform destroy)."
 
-  # Sécurité : ne pas retirer les manifests d'un Flux encore actif (Flux les supprimerait)
+  # Sécurité : ne pas bootstrapper par-dessus un Flux encore actif
   if command -v kubectl >/dev/null 2>&1 && [ -f "$KUBECONFIG_LOCAL" ]; then
     if kubectl --kubeconfig "$KUBECONFIG_LOCAL" --request-timeout=5s \
       -n flux-system get deploy source-controller >/dev/null 2>&1; then
@@ -100,7 +99,7 @@ if [ "$FRESH_INSTALL" = "1" ]; then
   fi
 
   if [ "$ASSUME_YES" != "1" ]; then
-    if ! read -r -p "Confirmer la suppression des gotk-* et le nouveau bootstrap Flux ? [oui/N] " answer; then
+    if ! read -r -p "Confirmer le nouveau bootstrap Flux (gotk-* rafraîchis à l'aplatissement) ? [oui/N] " answer; then
       echo -e "\nConfirmation impossible : utilisez ASSUME_YES=1 pour une exécution non interactive."
       exit 1
     fi
@@ -113,14 +112,11 @@ if [ "$FRESH_INSTALL" = "1" ]; then
     esac
   fi
 
-  if compgen -G "$FLUX_PATH/gotk-*.yaml" >/dev/null; then
-    echo "Suppression des anciens gotk-* avant le bootstrap..."
-    git -C "$PROJECT_DIR" rm -q "$FLUX_PATH"/gotk-*.yaml
-    git -C "$PROJECT_DIR" commit -qm "Flux: supprimer les manifests gotk-* avant un bootstrap neuf"
-    git -C "$PROJECT_DIR" push
-  else
-    echo "Aucun manifest gotk-* à supprimer."
-  fi
+  # Les gotk-* existants sont conservés : la kustomization statique de
+  # flux/clusters/prod les référence et doit rester constructible pendant le
+  # bootstrap. Celui-ci régénère flux-system/gotk-*, puis l'aplatissement
+  # remplace les copies racine par la version générée.
+  echo "Les gotk-* existants sont conservés jusqu'à l'aplatissement."
 fi
 
 # 1. Déploiement Terraform
@@ -181,17 +177,37 @@ git -C "$PROJECT_DIR" pull --ff-only
 
 # 6. Aplatir : sortir les fichiers gotk-* du sous-dossier flux-system/
 FLUX_PATH="$PROJECT_DIR/flux/clusters/prod" # doit correspondre à target_path dans group_vars/all.yml
+STATIC_KUSTOMIZATION="$FLUX_PATH/kustomization.yml"
 
 if [ -d "$FLUX_PATH/flux-system" ]; then
+  # La kustomization statique racine remplace celle générée dans flux-system/.
+  # On refuse de supprimer cette dernière si le remplacement n'est pas présent.
+  if [ ! -f "$STATIC_KUSTOMIZATION" ]; then
+    echo "Erreur : $STATIC_KUSTOMIZATION est absent." >&2
+    echo "Refus de supprimer la kustomization générée par Flux sans kustomization statique." >&2
+    exit 1
+  fi
+
   echo -e "\nAplatissement du dossier flux-system..."
-  mv -f "$FLUX_PATH"/flux-system/gotk-*.yaml "$FLUX_PATH/"
+  if compgen -G "$FLUX_PATH/flux-system/gotk-*.yaml" >/dev/null; then
+    mv -f "$FLUX_PATH"/flux-system/gotk-*.yaml "$FLUX_PATH/"
+  else
+    echo "Avertissement : aucun fichier gotk-*.yaml dans flux-system/."
+  fi
+
+  # Seul le dossier généré est supprimé : le kustomization.yml statique à la
+  # racine est conservé et référence les gotk-* désormais aplatis.
   rm -rf "$FLUX_PATH/flux-system"
 
   git -C "$PROJECT_DIR" add -A "$FLUX_PATH"
-  git -C "$PROJECT_DIR" commit -m "Flux: move gotk files out of flux-system folder"
-  git -C "$PROJECT_DIR" push
+  if ! git -C "$PROJECT_DIR" diff --cached --quiet; then
+    git -C "$PROJECT_DIR" commit -m "Flux: aplatir les gotk-* en conservant la kustomization statique"
+    git -C "$PROJECT_DIR" push
 
-  echo "Fichiers gotk-* déplacés et poussés."
+    echo "Fichiers gotk-* déplacés et poussés."
+  else
+    echo "Aucun changement à committer."
+  fi
 fi
 
 echo -e "\nDéploiement terminé. Suivi de Flux :"

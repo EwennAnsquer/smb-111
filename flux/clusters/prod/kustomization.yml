@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Kustomization statique : remplace celle générée par Flux dans flux-system/
+# lors du bootstrap. Elle doit lister tous les manifestes de ce dossier ;
+# un oubli ferait supprimer la ressource correspondante par le prune de
+# la Kustomization flux-system.
+resources:
+  - gotk-components.yaml
+  - gotk-sync.yaml
+  - infrastructure.yaml
+  - apps.yaml

@@ -88,7 +88,9 @@ jobs:
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
 
-          for d in flux/infrastructure/controllers flux/infrastructure/configs flux/apps; do
+          # flux/clusters/prod inclut les gotk-*.yaml générés par Flux ; ils sont
+          # validés comme le reste du rendu (kubeconform, kube-linter).
+          for d in flux/clusters/prod flux/infrastructure/controllers flux/infrastructure/configs flux/apps; do
             name=$(basename "$d")
 
             echo "::group::kubectl kustomize $d"
