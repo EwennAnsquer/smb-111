@@ -86,14 +86,14 @@ if [ "$FRESH_INSTALL" = "1" ]; then
 
   echo -e "\nMode FRESH_INSTALL : préparation d'un nouveau bootstrap Flux."
   echo "Ce mode ne détruit ni les VMs, ni les volumes Longhorn, ni les données."
-  echo "Il suppose que le cluster a déjà été détruit (terraform destroy)."
+  echo "Il exige un state Terraform sans VM, obtenu via ./destroy.sh (voir README)."
 
   # Sécurité : ne pas bootstrapper par-dessus un Flux encore actif
   if command -v kubectl >/dev/null 2>&1 && [ -f "$KUBECONFIG_LOCAL" ]; then
     if kubectl --kubeconfig "$KUBECONFIG_LOCAL" --request-timeout=5s \
       -n flux-system get deploy source-controller >/dev/null 2>&1; then
       echo "Erreur : Flux est encore actif sur le cluster ($KUBECONFIG_LOCAL)."
-      echo "Détruisez d'abord le cluster (terraform destroy) avant d'utiliser FRESH_INSTALL=1."
+      echo "Détruisez d'abord le cluster avec ./destroy.sh avant d'utiliser FRESH_INSTALL=1."
       exit 1
     fi
   fi
@@ -122,6 +122,15 @@ fi
 # 1. Déploiement Terraform
 cd "$PROJECT_DIR/terraform" || exit 1
 terraform init -input=false
+
+# FRESH_INSTALL suppose un state sans VM : la destruction passe par destroy.sh,
+# qui sauvegarde le state et restaure les blocs prevent_destroy.
+if [ "$FRESH_INSTALL" = "1" ] &&
+  [ -n "$(terraform state list 2>/dev/null | grep '^proxmox_virtual_environment_vm\.' || true)" ]; then
+  echo "Erreur : des VMs sont encore présentes dans le state Terraform." >&2
+  echo "Lancez ./destroy.sh avant FRESH_INSTALL=1 (ne jamais retirer prevent_destroy à la main)." >&2
+  exit 1
+fi
 
 sops -d secrets.enc.tfvars.json >"$TMP_VARS"
 terraform plan -var-file="$TMP_VARS" -lock-timeout=5m -input=false -out="$TMP_PLAN"

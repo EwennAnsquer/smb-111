@@ -231,7 +231,7 @@ jobs:
             ansible/upgrade-k3s.yml \
             ansible/preflight.yml
       - name: shellcheck
-        run: shellcheck deploy.sh logout.sh
+        run: shellcheck deploy.sh destroy.sh logout.sh
       - name: actionlint
         run: actionlint
 

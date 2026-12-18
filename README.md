@@ -437,7 +437,15 @@ Les applications utilisent `-lock-timeout=5m` pour attendre un verrou concurrent
 
 Les VMs sont protégées par `lifecycle { prevent_destroy = true }` dans `terraform/main.tf` (`proxmox_virtual_environment_vm.k3s_nodes` pour `dell`, `.k3s_nodes_asus` pour `asus` et `.k3s_nodes_pve` pour `pve`). Les disques étant des blocs `disk` imbriqués dans la VM, cette protection couvre aussi les disques : Terraform refuse tout plan qui détruirait ou remplacerait une VM. Elle ne protège pas d'une suppression manuelle dans Proxmox (`qm destroy`) ni d'une perte du state : conserver les sauvegardes hors dépôt du state local.
 
-Pour un `terraform destroy` volontaire (fresh install, rebuild), retirer temporairement ces blocs `lifecycle`, lancer la destruction, puis les restaurer avant commit. Ne jamais laisser la protection désactivée dans `main.tf`.
+La destruction volontaire (fresh install, rebuild complet) passe exclusivement par `./destroy.sh`. Le script exige un dépôt propre et synchronisé, sauvegarde le state hors dépôt, affiche le plan de destruction, retire temporairement les blocs `prevent_destroy`, puis les restaure automatiquement et vérifie l'identique. Ne jamais modifier `main.tf` à la main pour contourner la protection.
+
+```bash
+# Interactif : taper DESTRUIRE après relecture du plan
+CONFIRM_DESTROY=smb-111 ./destroy.sh
+
+# Non interactif (procédure tracée uniquement)
+CONFIRM_DESTROY=smb-111 ASSUME_YES=1 ./destroy.sh
+```
 
 #### Image Debian datée
 
@@ -478,13 +486,21 @@ state Terraform archivé hors dépôt. Pour un rebuild complet volontaire :
 
 1. sauvegarder le state local hors dépôt et sauvegarder/vérifier les données à
    conserver si nécessaire (voir [docs/sauvegardes-restauration.md](docs/sauvegardes-restauration.md)) ;
-2. détruire les VMs existantes (`qm destroy <id> --purge 1 --destroy-unreferenced-disks 1`
-   sur chaque hôte) ou retirer temporairement `prevent_destroy` pour un
-   `terraform destroy`, puis archiver/supprimer `terraform/terraform.tfstate` ;
-3. restaurer `prevent_destroy` avant commit et lancer un déploiement neuf
-   (`FRESH_INSTALL=1 ASSUME_YES=1 ./deploy.sh` après destruction du cluster).
+2. détruire les VMs et archiver le state avec la procédure dédiée :
 
-Ne pas désactiver `prevent_destroy` sans avoir de sauvegarde exploitable.
+   ```bash
+   CONFIRM_DESTROY=smb-111 ./destroy.sh
+   ```
+
+   Le script sauvegarde le state, affiche le plan de destruction et restaure
+   automatiquement `prevent_destroy`. Si le state est perdu, supprimer les VMs
+   avec `qm destroy <id> --purge 1 --destroy-unreferenced-disks 1` sur chaque
+   hôte, puis repartir d'un state vide ;
+3. lancer un déploiement neuf (`FRESH_INSTALL=1 ASSUME_YES=1 ./deploy.sh`) :
+   `deploy.sh` refuse ce mode tant qu'une VM reste dans le state Terraform.
+
+Ne jamais retirer `prevent_destroy` à la main : la destruction volontaire est
+tracée par `destroy.sh`.
 
 ### Déploiement standard
 ```bash
@@ -496,14 +512,14 @@ chmod +x deploy.sh
 
 `FRESH_INSTALL=1` prépare un nouveau bootstrap Flux : Ansible réinstalle Flux, le bootstrap régénère `flux-system/gotk-*`, puis l'aplatissement remplace les copies racine par la version générée. Les `gotk-*` existants sont conservés pendant le bootstrap pour que la kustomization statique de `flux/clusters/prod` reste constructible. Une confirmation interactive est demandée ; `ASSUME_YES=1` la désactive (usage non interactif uniquement).
 
-Ce mode **ne détruit pas le cluster** : il ne supprime ni les VMs, ni les volumes Longhorn, ni les données. Pour repartir réellement de zéro, sauvegardez le state local hors dépôt, détruisez les VMs et l'ancien state (voir « Protection contre la destruction » et « Topologie déployée et rebuild »), puis lancez le déploiement neuf :
+Ce mode **ne détruit pas le cluster** : il ne supprime ni les VMs, ni les volumes Longhorn, ni les données. Pour repartir réellement de zéro, sauvegardez le state local hors dépôt, détruisez les VMs et archivez l'ancien state avec `./destroy.sh` (voir « Protection contre la destruction » et « Topologie déployée et rebuild »), puis lancez le déploiement neuf :
 
 ```bash
-# Après destruction des VMs et archivage/suppression de terraform.tfstate
+# Après destruction des VMs et archivage de terraform.tfstate par destroy.sh
 FRESH_INSTALL=1 ASSUME_YES=1 ./deploy.sh
 ```
 
-> ⚠️ **Attention** : `terraform destroy` supprime les VMs et donc les volumes Longhorn et les données qu'ils contiennent (Loki, Grafana, base SQLite d'Authelia…). À n'utiliser que si vous acceptez de tout perdre. Restaurez `prevent_destroy` dans `main.tf` juste après la destruction.
+> ⚠️ **Attention** : `destroy.sh` supprime les VMs et donc les volumes Longhorn et les données qu'ils contiennent (Loki, Grafana, base SQLite d'Authelia…). À n'utiliser que si vous acceptez de tout perdre. Le script sauvegarde le state et restaure automatiquement `prevent_destroy` ; ne jamais éditer `main.tf` à la main.
 
 Le script vérifie aussi que Flux n'est plus actif sur le cluster avant un bootstrap neuf ; sinon il s'arrête pour éviter d'écraser une installation en cours. `FRESH_CLUSTER=1` reste accepté comme alias déprécié de `FRESH_INSTALL`.
 
@@ -516,6 +532,9 @@ Paramètres utiles :
 | `ALLOW_DESTRUCTIVE_PLAN` | `0` | Autorise un plan Terraform qui supprime des ressources (VMs, disques). |
 | `ASSUME_YES` | `0` | Désactive la confirmation du mode fresh. |
 | `SSH_WAIT_TIMEOUT` | `300` | Délai d'attente SSH en secondes, par hôte. |
+
+`destroy.sh` accepte `CONFIRM_DESTROY=smb-111` (obligatoire) et `ASSUME_YES=1`
+(pour le mode non interactif).
 
 ### Sécurité des nœuds (Ansible)
 

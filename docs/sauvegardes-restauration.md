@@ -694,6 +694,33 @@ l'historique du shell et les arguments du processus. Utiliser `sops edit` ou
 La rotation de la clé age est décrite dans le README (section « Rotation de la
 clé age »).
 
+## Destruction volontaire des VMs (fresh install)
+
+Une destruction de VMs supprime les volumes Longhorn et les données qu'ils
+contiennent (Loki, Grafana, base SQLite d'Authelia…). Elle passe exclusivement
+par `./destroy.sh` (voir README, « Protection contre la destruction ») : le
+script sauvegarde le state, affiche le plan de destruction, retire
+temporairement `prevent_destroy` puis le restaure et vérifie l'identique. Ne
+jamais lancer `terraform destroy` ni retirer `prevent_destroy` à la main.
+
+Avant de lancer le script, vérifier que les sauvegardes sont exploitables :
+
+```bash
+# Derniers backups Longhorn et job quotidien
+kubectl -n longhorn-system get recurringjob
+kubectl -n longhorn-system get backups.longhorn.io
+
+# Dernier export etcd hors site (sur un master)
+ssh root@<master> 'ls -lh /mnt/backups/etcd/$(hostname -s)/ | tail'
+
+# Dernières archives de secrets (sur k3s-master-0)
+ssh root@k3s-master-0 'sudo ls -lh /mnt/backups/secrets/k8s/ | tail'
+```
+
+Le state Terraform est sauvegardé automatiquement par `destroy.sh` dans
+`/root/backups/smb-111-terraform-state-<date>-pre-destroy/`. Sans sauvegarde
+exploitable, la destruction n'est pas réversible.
+
 ## Test de restauration Longhorn
 
 Objectif : prouver qu'un backup est lisible et contient les données attendues,

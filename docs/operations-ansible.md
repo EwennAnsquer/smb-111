@@ -42,6 +42,12 @@ plane en même temps. Pour un master, vérifier le quorum etcd et retirer l'anci
 membre avant la recréation (procédure K3s) ; sinon le nouveau nœud peut perturber
 le cluster.
 
+`prevent_destroy` bloque volontairement tout plan Terraform qui détruirait ou
+remplacerait une VM : ne jamais retirer ce bloc. Le remplacement se fait en
+supprimant l'ancienne VM hors Terraform, puis en synchronisant le state.
+`destroy.sh` détruit tout le cluster : il ne sert pas au remplacement d'un seul
+nœud.
+
 1. Retirer proprement le nœud du cluster s'il est encore joignable :
 
    ```bash
@@ -57,14 +63,19 @@ le cluster.
      get volumes.longhorn.io
    ```
 
-3. Recréer la VM avec la même IP via Terraform. Si l'ancienne VM a été
-   supprimée hors Terraform, synchroniser l'état avant de recréer :
+3. Supprimer l'ancienne VM dans Proxmox (sur l'hôte qui l'héberge), puis
+   synchroniser le state Terraform avant de recréer :
 
    ```bash
+   qm destroy <id> --purge 1 --destroy-unreferenced-disks 1
+
    cd terraform
-   terraform state rm <adresse_ressource>
+   terraform state rm '<adresse_ressource>'
    terraform apply
    ```
+
+   L'adresse d'une ressource `for_each` inclut la clé, par exemple
+   `proxmox_virtual_environment_vm.k3s_nodes["k3s-master-0"]`.
 
 4. Attendre la fin de cloud-init et l'ouverture de SSH, puis relever
    l'empreinte sur la console Proxmox et la comparer à celle du scan (voir

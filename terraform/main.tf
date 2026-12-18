@@ -90,9 +90,10 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes" {
   vm_id     = each.value.id
 
   # Empêche la destruction ou le remplacement accidentel des VMs. Les disques
-  # sont des blocs "disk" imbriqués : cette protection les couvre aussi. Pour
-  # un destroy volontaire (fresh install, rebuild), retirer temporairement ce
-  # bloc, puis le restaurer avant commit (voir README).
+  # sont des blocs "disk" imbriqués : cette protection les couvre aussi. La
+  # destruction volontaire (fresh install, rebuild) passe exclusivement par
+  # ./destroy.sh, qui retire ces blocs le temps du plan de destruction puis les
+  # restaure et vérifie l'identique. Ne jamais les modifier à la main.
   lifecycle {
     prevent_destroy = true
   }
@@ -144,6 +145,7 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes_asus" {
   node_name = var.proxmox_hosts["asus"].node_name
   vm_id     = each.value.id
 
+  # Même protection que k3s_nodes : destruction volontaire via ./destroy.sh.
   lifecycle {
     prevent_destroy = true
   }
@@ -195,6 +197,7 @@ resource "proxmox_virtual_environment_vm" "k3s_nodes_pve" {
   node_name = var.proxmox_hosts["pve"].node_name
   vm_id     = each.value.id
 
+  # Même protection que k3s_nodes : destruction volontaire via ./destroy.sh.
   lifecycle {
     prevent_destroy = true
   }
