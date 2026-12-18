@@ -265,6 +265,8 @@ docker buildx imagetools inspect lldap/lldap:v0.6.3 | grep '^Digest'
 
 Lors d'une mise à jour manuelle, remplacer **le tag et le digest dans le même commit**. Un digest qui ne correspond pas au tag fait échouer le tirage (`ImagePullBackOff`) : contrôler le rendu (`helm template`, `kubectl kustomize`) avant de merger.
 
+kube-vip suit la même règle hors Flux : son image est épinglée par digest d'index dans `ansible/roles/kube_vip/defaults/main.yml` (`kube_vip_version` + `kube_vip_digest`). Le rôle Ansible dépose le manifeste dans `/var/lib/rancher/k3s/server/manifests/kube-vip.yaml`, que k3s réconcilie comme `Addon` `kube-system/kube-vip` ; kube-vip n'est donc pas fourni par le binaire k3s et sa version n'est pas liée à `k3s_version`. Ne jamais modifier ce manifeste à la main sur un nœud (`Ansible` est la source de vérité) et ne pas compter sur Renovate pour cette image : la mise à jour se fait manuellement dans le rôle, tag et digest ensemble, puis par application du rôle. Une modification du manifeste déclenche un rolling update du DaemonSet : avant de l'appliquer, vérifier que les 3 pods kube-vip sont prêts et qu'un leader existe, et ne jamais redémarrer les pods simultanément (plan de continuité de l'API).
+
 La CLI Flux n'est plus installée par `curl | bash` : le rôle `flux_bootstrap` télécharge `flux_<version>_linux_<arch>.tar.gz`, vérifie son SHA-256 contre le fichier `flux_<version>_checksums.txt` publié par la release, puis installe le binaire. Échouer sur une empreinte absente ou incorrecte est volontaire. Seul `flux_version` (`ansible/group_vars/all.yml`) est à mettre à jour.
 
 #### Ordre de mise à jour

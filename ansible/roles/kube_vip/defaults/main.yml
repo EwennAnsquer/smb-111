@@ -1,4 +1,9 @@
 ---
 kube_vip_version: v0.8.9
+# Digest de l'index multi-arch officiel ghcr.io/kube-vip/kube-vip:v0.8.9
+# (relevé avec `docker buildx imagetools inspect`). Mettre à jour le tag et le
+# digest dans le même commit : le manifeste est déposé dans le répertoire des
+# manifests auto-déployés K3s puis réconcilié en Addon kube-system/kube-vip.
+kube_vip_digest: "sha256:717b8bef2758c10042d64ae7949201ef7f243d928fce265b04e488e844bf9528"
 kube_vip_manifest_dir: /var/lib/rancher/k3s/server/manifests
 kube_vip_wait_timeout: 180

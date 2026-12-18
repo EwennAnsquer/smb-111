@@ -65,7 +65,7 @@ spec:
           effect: NoExecute
       containers:
         - name: kube-vip
-          image: ghcr.io/kube-vip/kube-vip:{{ kube_vip_version }}
+          image: ghcr.io/kube-vip/kube-vip:{{ kube_vip_version }}@{{ kube_vip_digest }}
           imagePullPolicy: IfNotPresent
           args: ["manager"]
           securityContext:
