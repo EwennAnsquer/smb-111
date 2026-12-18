@@ -52,7 +52,10 @@ Les sauvegardes n'utilisent plus MinIO ni de nom DNS dédié : Longhorn, l'expor
 etcd et la sauvegarde des secrets écrivent directement sur des exports NFS
 dédiés de `192.168.1.240` (`/tank/backups/longhorn`, `/tank/backups/etcd`,
 `/tank/backups/secrets`), limités aux seuls nœuds nécessaires dans le pool ZFS
-`tank/backups` de `pve`. Aucun `coredns-custom` n'est déployé.
+`tank/backups` de `pve`. Le CoreDNS embarqué k3s est désactivé au profit d'un
+déploiement Flux hautement disponible (2 réplicas sur des nœuds distincts,
+anti-affinité et PDB), avec le Corefile et les upstreams k3s conservés. Aucun
+`coredns-custom` n'est déployé.
 
 Une panne DNS provoque des `ImagePullBackOff`, des volumes Longhorn `degraded`
 et l'échec des certificats. Détails et vérifications :

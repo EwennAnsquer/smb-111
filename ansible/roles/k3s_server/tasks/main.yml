@@ -19,7 +19,7 @@
     group: root
     mode: '0700'
 
-- name: Configurer K3s (métriques etcd, désactivation du traefik natif)
+- name: Configurer K3s (métriques etcd, désactivation de traefik et CoreDNS natifs)
   ansible.builtin.template:
     src: k3s-config.yaml.j2
     dest: /etc/rancher/k3s/config.yaml

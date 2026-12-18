@@ -144,22 +144,33 @@ initContainer `wait-for-redis` et Redis) pour valider l'admission.
 
 ## DNS du cluster
 
-CoreDNS est déployé par k3s : le ConfigMap `kube-system/coredns` est géré par
-k3s (`# File managed by k3s. DO NOT EDIT.`). Il ne doit jamais être remplacé
-depuis Git/Flux, sinon un redémarrage ou une montée de version k3s écrase la
-configuration. Aucun `coredns-custom` n'est déployé : les sauvegardes utilisent
-l'adresse IP du partage NFS (`192.168.1.240`) et ne dépendent plus d'un nom DNS
-MinIO. Si une personnalisation devenait nécessaire, elle passerait uniquement
-par `kube-system/coredns-custom` (clés `*.override` ou `*.server`) créé depuis
-Flux, jamais par une modification directe de `kube-system/coredns`.
+CoreDNS embarqué par k3s est désactivé (`disable: coredns` dans
+`/etc/rancher/k3s/config.yaml`, géré par le rôle Ansible `k3s_server`) : k3s ne
+réconcilie donc plus le Deployment ni le ConfigMap au redémarrage ou lors d'une
+montée de version. CoreDNS est déployé par Flux
+(`flux/infrastructure/controllers/kube/coredns.yml`) avec :
+
+- 2 réplicas sur des nœuds distincts (`podAntiAffinity` et
+  `topologySpreadConstraints` par hostname en `DoNotSchedule`) ;
+- un `PodDisruptionBudget` `coredns` en `minAvailable: 1` ;
+- le Service `kube-dns` conservé avec la ClusterIP `10.43.0.10` ;
+- le Corefile k3s et les upstreams actuels préservés à l'identique dans le
+  ConfigMap `kube-system/coredns-config` (`forward . /etc/resolv.conf`,
+  `dnsPolicy: Default`, `resolv-conf: /run/systemd/resolve/resolv.conf`).
+
+Aucun `coredns-custom` n'est déployé : les sauvegardes utilisent l'adresse IP du
+partage NFS (`192.168.1.240`) et ne dépendent plus d'un nom DNS MinIO. Si une
+personnalisation devenait nécessaire, elle passerait uniquement par
+`kube-system/coredns-custom` (clés `*.override` ou `*.server`) créé depuis Flux,
+sans modifier le ConfigMap `kube-system/coredns-config`.
 
 ### Upstreams
 
 Les nœuds utilisent systemd-resolved. `resolv-conf:
 /run/systemd/resolve/resolv.conf` est fixé dans la configuration k3s (serveur
-et agent) pour que kubelet et CoreDNS n'héritent jamais du stub
-`127.0.0.53`. Le seul résolveur réel est `192.168.1.105` ; `192.168.1.220`
-a été retiré le 16/12/2026 car injoignable.
+et agent) pour que kubelet et les pods CoreDNS (`dnsPolicy: Default`)
+n'héritent jamais du stub `127.0.0.53`. Le seul résolveur réel est
+`192.168.1.105` ; `192.168.1.220` a été retiré le 16/12/2026 car injoignable.
 
 Terraform injecte `dns_servers` dans cloud-init (`initialization.dns`) pour
 les VMs créées ou recréées, et le rôle Ansible `common` harmonise les nœuds
@@ -188,18 +199,14 @@ L'alerte `CoreDNSServfailRateHigh` couvre ce cas.
 Vérification :
 
 ```bash
-kubectl -n kube-system get cm coredns -o jsonpath='{.data.Corefile}'
+kubectl -n kube-system get deploy,pods -l k8s-app=kube-dns -o wide
+kubectl -n kube-system get pdb
+kubectl -n kube-system get cm coredns-config -o jsonpath='{.data.Corefile}'
 kubectl -n kube-system get cm coredns-custom 2>/dev/null || echo "aucun coredns-custom"
+kubectl -n kube-system run test-dns --rm -it --restart=Never --image=busybox:1.37 -- nslookup kubernetes.default
 kubectl -n default run dnstest --rm -it --restart=Never --image=nicolaka/netshoot -- \
   sh -c 'nslookup charts.longhorn.io; nslookup acme-v02.api.letsencrypt.org; nslookup api.ovh.com'
 ```
-
-Lors d'une migration depuis un ConfigMap `coredns` géré par Flux, appliquer
-d'abord le commit intermédiaire (Corefile k3s + annotation
-`kustomize.toolkit.fluxcd.io/prune: disabled`), vérifier l'annotation sur
-l'objet live, puis seulement retirer le fichier du dépôt. Un merge squash des
-deux commits contourne cette protection et fait supprimer le ConfigMap par
-Flux.
 
 ## Matrice des flux
 

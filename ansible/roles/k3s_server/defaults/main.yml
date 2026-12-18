@@ -1,6 +1,9 @@
 ---
 k3s_server_disabled_components:
   - traefik
+  # CoreDNS embarqué désactivé : la version HA (2 réplicas, anti-affinité,
+  # PDB) est déployée par Flux dans flux/infrastructure/controllers/kube.
+  - coredns
 k3s_server_etcd_expose_metrics: true
 
 # Chiffrement des Secrets au repos (AES-CBC). La clé générée par K3s
