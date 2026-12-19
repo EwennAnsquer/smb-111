@@ -100,6 +100,45 @@ Si l'IP est réutilisée par une autre machine alors que l'ancienne existe
 encore, il s'agit d'un conflit d'adresse : ne pas lancer le préflight, corriger
 d'abord l'inventaire ou l'adressage Proxmox.
 
+## Mise à jour de kube-vip (épinglage par digest)
+
+L'image de kube-vip est épinglée par digest d'index dans
+`roles/kube_vip/defaults/main.yml` (`kube_vip_version` + `kube_vip_digest`). Le
+rôle dépose le manifeste dans
+`/var/lib/rancher/k3s/server/manifests/kube-vip.yaml` sur chaque master ; k3s le
+réconcilie ensuite comme Addon `kube-system/kube-vip`. Ne jamais éditer ce
+fichier à la main sur un nœud : Ansible est la source de vérité.
+
+Avant d'appliquer, vérifier que les 3 pods sont prêts, qu'un leader existe
+(lease `plndr-cp-lock`) et que la VIP répond :
+
+```bash
+kubectl --kubeconfig ~/.kube/config-k3s -n kube-system get pods \
+  -l app.kubernetes.io/name=kube-vip -o wide
+kubectl --kubeconfig ~/.kube/config-k3s -n kube-system get lease plndr-cp-lock
+timeout 3 bash -c 'echo > /dev/tcp/192.168.1.210/6443' && echo VIP-OK
+```
+
+Appliquer uniquement le rôle, sans relancer `k3s_server` :
+
+```bash
+cd ansible
+ansible-playbook -i inventory.ini playbook.yml --tags kube_vip --limit masters --diff
+```
+
+Le play est en `serial: 1` et le DaemonSet en `maxUnavailable: 1` : un seul pod
+est redémarré à la fois. La bascule du lease peut interrompre brièvement l'API :
+surveiller la VIP pendant l'opération. Vérifier ensuite le manifeste sur disque,
+l'Addon et le DaemonSet :
+
+```bash
+kubectl --kubeconfig ~/.kube/config-k3s -n kube-system \
+  get ds kube-vip -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+kubectl --kubeconfig ~/.kube/config-k3s -n kube-system \
+  get addon kube-vip -o yaml | grep checksum
+sudo grep -n "image:" /var/lib/rancher/k3s/server/manifests/kube-vip.yaml
+```
+
 ## Fenêtre de maintenance
 
 `maintenance.yml` importe `preflight.yml`, puis :
