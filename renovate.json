@@ -50,6 +50,11 @@
       "enabled": false
     },
     {
+      "description": "Valkey (chart Quinzo) : digest séparé du tag, mise à jour manuelle tag + digest",
+      "matchDepNames": ["valkey/valkey"],
+      "enabled": false
+    },
+    {
       "description": "Épingler les GitHub Actions par SHA",
       "matchManagers": ["github-actions"],
       "pinDigests": true

@@ -114,6 +114,7 @@ changement réel du chart ne recrée ni ReplicaSet Quinzo ni pod Redis.
 | `admin.passwordHash` | vide | hash scrypt (`node server.js hash-password "…"`), à la place du mot de passe |
 | `admin.existingSecret` | vide | Secret existant (clés `admin-username` / `admin-password`) |
 | `redis.enabled` | `true` | Redis intégré (Valkey 8, mot de passe généré, AOF, PVC 1 Gi) |
+| `redis.image.tag` / `redis.image.digest` | `8.1-alpine` / vide (digest épinglé dans le HelmRelease) | image Valkey épinglée par digest d'index multi-arch |
 | `externalRedis.url` | vide | Redis existant, ex. `redis://redis.infra:6379/0` (avec `redis.enabled=false`) |
 | `sticky.enabled` | `true` | affinité : annotations ingress-nginx (Ingress) + Traefik (Service) + `sessionAffinity: ClientIP` |
 | `quinzo.trustProxy` | `auto` | lit l'IP réelle dans `X-Forwarded-For` (auto = si Ingress activé) |

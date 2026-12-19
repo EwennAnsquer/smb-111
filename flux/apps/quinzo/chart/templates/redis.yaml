@@ -41,7 +41,7 @@ spec:
         {{- toYaml .Values.redis.podSecurityContext | nindent 8 }}
       containers:
         - name: redis
-          image: "{{ .Values.redis.image.repository }}:{{ .Values.redis.image.tag }}"
+          image: "{{ .Values.redis.image.repository }}:{{ .Values.redis.image.tag }}{{ with .Values.redis.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.redis.image.pullPolicy }}
           # mot de passe lu depuis un fichier de config (jamais en argument de ligne de commande)
           command: [{{ .Values.redis.serverCommand | quote }}, "/etc/redis/redis.conf"]

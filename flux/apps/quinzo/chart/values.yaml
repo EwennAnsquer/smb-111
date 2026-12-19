@@ -57,6 +57,9 @@ redis:
   image:
     repository: valkey/valkey
     tag: "8.1-alpine"
+    # Digest de l'index multi-arch (Docker Hub). Vide = pas de pinning.
+    # ex. sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
+    digest: ""
     pullPolicy: IfNotPresent
   # Commande du serveur : valkey-server (Valkey) ou redis-server (image redis officielle)
   serverCommand: valkey-server

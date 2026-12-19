@@ -25,6 +25,11 @@ spec:
       # tag vide = appVersion du chart (1.0.1)
       # Digest de l'index OCI 1.0.1 (Docker Hub) : reproductibilité, immunisé aux retags.
       digest: sha256:f6ba4574b0525a862bab90cbf5a66958c60b1250949e74609b5dc83ec0136e8d
+    redis:
+      image:
+        # Digest de l'index multi-arch du tag 8.1-alpine (Docker Hub) :
+        # reproductibilité, immunisé aux retags.
+        digest: sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
     ingress:
       enabled: true
       className: traefik
