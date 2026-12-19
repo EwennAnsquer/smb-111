@@ -29,6 +29,11 @@ de restaurer des données supprimées ou altérées via NFS.
 > `k3s-master-2` et `k3s-worker-1`. Une panne matérielle de `pve` entraîne donc
 > la perte simultanée des VMs qu'il héberge et des sauvegardes ; ce risque n'est
 > pas couvert par le durcissement des exports.
+>
+> ℹ️ La copie NFS sur `pve` est une copie secondaire hors cluster mais sur le
+> même site. Aucune copie hors site géographiquement distincte n'est financée
+> (pas de budget disponible) : ce risque résiduel est accepté et ne conditionne
+> pas les tests de restauration ci-dessous.
 
 | Donnée | Mécanisme | Fréquence | Rétention | Emplacement |
 |---|---|---|---|---|
@@ -894,6 +899,30 @@ sudo k3s secrets-encrypt status   # Enabled + All hashes match
 
 Consigner le test dans le journal ci-dessous.
 
+### Fenêtre dédiée et retour arrière (test complet)
+
+Le test complet n'est pas exécuté sur la production : il exige un cluster K3s
+jetable (ou des VMs isolées avec snapshots Proxmox) et l'accès au coffre hors
+ligne contenant le jeton et `encryption-config.json`. Checklist avant la
+fenêtre :
+
+- [ ] créer un cluster jetable avec la même version de K3s et de `etcdutl` ;
+- [ ] y copier un snapshot local et sa copie NFS, puis vérifier les deux avec
+      `etcdutl snapshot status` ;
+- [ ] déposer le jeton et la clé de chiffrement issus de la même sauvegarde
+      scellée (jamais depuis `tank-backups`) ;
+- [ ] exécuter la restauration `--cluster-reset` uniquement sur le cluster
+      jetable et vérifier `/healthz`, `/healthz/etcd`, `kubectl get nodes`,
+      Longhorn et `k3s secrets-encrypt status` ;
+- [ ] détruire le cluster jetable et consigner la date, le snapshot et le
+      résultat dans le journal.
+
+Sur la production, ne jamais lancer cette procédure hors fenêtre planifiée. Le
+retour arrière consiste à conserver le répertoire etcd existant
+(`/var/lib/rancher/k3s/server/db`) et à restaurer le snapshot Proxmox de la VM
+avant toute modification ; en cas d'échec, revenir au snapshot VM plutôt que de
+répéter `--cluster-reset` sur des données déjà modifiées.
+
 ## Tester les alertes et les notifications
 
 Une alerte non reçue n'est pas une alerte : après toute modification des règles,
@@ -904,6 +933,18 @@ sollicités).
 Prérequis : `vmsingle`, `vmalert` et Alertmanager doivent être `Running` pour
 vérifier le chargement des règles. Le test direct d'Alertmanager ci-dessous ne
 dépend que d'Alertmanager, mais il ne prouve pas l'évaluation des règles.
+
+La configuration Alertmanager est portée par le Secret `alertmanager-config`
+(référencé par le HelmRelease) : ce cluster n'expose pas de CRD
+`AlertmanagerConfig`. Contrôle sans afficher les valeurs sensibles :
+
+```bash
+kubectl -n monitoring-system get secret alertmanager-config
+kubectl -n monitoring-system exec \
+  statefulset/vmalertmanager-vm-stack-victoria-metrics-k8s-stack \
+  -c alertmanager -- \
+  amtool check-config /etc/alertmanager/config/alertmanager.yaml
+```
 
 ```bash
 kubectl -n monitoring-system get pod \
@@ -968,11 +1009,39 @@ Consigner chaque test (date, environnement, volume/snapshot, résultat) :
 
 | Date | Type | Cible | Résultat | Opérateur |
 |---|---|---|---|---|
-| | Longhorn | | | |
-| | Notifications | `TestNotification` (Discord + email) | | |
-| | etcd | | | |
+| 2026-12-19 | Longhorn | `backup-d277f81faaf74965` (Grafana) → `restore-test-grafana-20261219` | OK : volume restauré, `grafana.db` présent (324,7 Mo), ressources de test supprimées, production intacte | OpenCode |
+| 2026-12-19 | Notifications | `TestNotification` (Discord + email) | OK : routée vers `admins`, compteurs Discord/email 29→30, 0 échec, alerte résolue | OpenCode |
+| 2026-12-19 | etcd | 3 snapshots locaux + 3 copies NFS | OK : `etcdutl snapshot status` valide, SHA-256 identiques local/copie | OpenCode |
+| 2026-12-19 | etcd | Restauration complète | Non exécutée : procédure et checklist de fenêtre jetable documentées | OpenCode |
 | | Secrets | `authelia-oidc` (namespace de test) | | |
 | | Secrets | `sops-age` | | |
 | | Secrets | Déchiffrement archive avec clé escrow | | |
 | | Secrets | Chiffrement au repos (Secret canary) | | |
 | | etcd | Restauration avec la clé `encryption-config.json` | | |
+
+### Détail des vérifications du 2026-12-19
+
+Contrôle d'intégrité etcd (`etcdutl snapshot status`, etcd 3.7.0) : chaque
+snapshot local et sa copie NFS sur `/mnt/backups/etcd/<master>/` sont lisibles
+et strictement identiques (même SHA-256).
+
+| Master | Snapshot | SHA-256 | Révision | Clés | Taille |
+|---|---|---|---|---|---|
+| `k3s-master-0` | `etcd-snapshot-k3s-master-0-1797649201` | `751a82712dc554e6c48a2887af0f8ff5088a41b1bc786af07aa8ca25aa1ec7cd` | 1701570 | 1688 | 42 MB |
+| `k3s-master-1` | `etcd-snapshot-k3s-master-1-1797649202` | `df1454eb59ce1336ddf257f3bc87cb25daa0790470ed8eb2cc1b4351194d544b` | 1701601 | 1698 | 42 MB |
+| `k3s-master-2` | `etcd-snapshot-k3s-master-2-1797649201` | `f0a9f12902519b494a6f4f26f3e6adc5eafb9395efe9846f6aff78fa06bada6a` | 1701585 | 1694 | 42 MB |
+
+Restauration Longhorn : le dernier backup Grafana du 2026-12-19 a été restauré
+dans un volume neuf monté par un PVC et un pod temporaires ; `grafana.db` et
+les répertoires de données étaient présents, sans attachement ni modification
+du PVC de production. Le pod, le PVC, le PV, le namespace de test et le volume
+restauré ont été supprimés ; le backup et le volume Grafana d'origine sont
+conservés.
+
+Notifications : une seule alerte `TestNotification` a été injectée dans
+Alertmanager puis résolue. La route l'a envoyée au receiver `admins` ; les
+métriques `alertmanager_notifications_total` Discord et email sont passées de
+29 à 30 avec `alertmanager_notifications_failed_total` à 0.
+
+Aucune copie hors site payante n'a été créée ou testée : seule la copie NFS
+secondaire existante sur `pve` a été contrôlée.
