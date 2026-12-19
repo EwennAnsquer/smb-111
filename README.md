@@ -254,7 +254,7 @@ Les mises à jour mineures des autres composants sont regroupées dans « mises 
 
 #### Images épinglées par digest
 
-Les images d'infrastructure des manifestes Flux sont épinglées par digest d'index (`tag@sha256:…`) : un tag republié ne peut donc pas changer le contenu réellement déployé. Le tag reste présent pour la lisibilité, et Renovate met à jour le tag **et** le digest ensemble (le manager `kubernetes` couvre `/flux/**`).
+Les images d'infrastructure des manifestes Flux sont épinglées par digest d'index (`tag@sha256:…`) : un tag republié ne peut donc pas changer le contenu réellement déployé. Le tag reste présent pour la lisibilité, et Renovate met à jour le tag **et** le digest ensemble (le manager `kubernetes` couvre `/flux/**`). CoreDNS (`flux/infrastructure/controllers/kube/coredns.yml`, image `rancher/mirrored-coredns-coredns`) suit la même règle et est couvert par ce manager.
 
 Pour retrouver le digest d'une image (index multi-arch, donc valable amd64 et arm64) :
 
