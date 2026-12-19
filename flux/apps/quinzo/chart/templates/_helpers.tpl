@@ -46,6 +46,31 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
+{{/*
+Labels des pods, sans helm.sh/chart : avec reconcileStrategy: Revision, Flux
+ajoute le hash du commit à la version du chart. Un commit sans changement réel
+ne doit donc pas modifier spec.template ni redémarrer les pods.
+*/}}
+{{- define "quinzo.podLabels" -}}
+{{ include "quinzo.baseLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/*
+Empreinte stable du Secret : nom, type et données uniquement, sans les
+métadonnées (dont helm.sh/chart varie à chaque commit Git).
+*/}}
+{{- define "quinzo.secretChecksum" -}}
+{{- $manifest := include (print .Template.BasePath "/secret.yaml") . | trim -}}
+{{- if $manifest -}}
+{{- $secret := fromYaml $manifest -}}
+{{- dict "name" (default "" $secret.metadata.name) "type" (default "" $secret.type) "data" (default (dict) $secret.data) | toJson | sha256sum -}}
+{{- else -}}
+{{- "" | sha256sum -}}
+{{- end -}}
+{{- end }}
+
 {{- define "quinzo.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create }}
 {{- default (include "quinzo.fullname" .) .Values.serviceAccount.name }}

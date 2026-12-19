@@ -98,6 +98,10 @@ docker buildx imagetools inspect azby/smb-111:1.1.0   # relever le digest
 Puis, dans le même commit : `appVersion` et `version` dans `chart/Chart.yaml`, et
 `image.digest` dans `flux/apps/quinzo/helmrelease.yml`.
 
+Les labels des pods et le `checksum/secret` ne dépendent pas de la version du chart
+(qui inclut le hash du commit Git avec `reconcileStrategy: Revision`) : un commit sans
+changement réel du chart ne recrée ni ReplicaSet Quinzo ni pod Redis.
+
 ## Valeurs principales
 
 | Valeur | Défaut | Rôle |

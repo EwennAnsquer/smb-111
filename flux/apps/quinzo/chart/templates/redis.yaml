@@ -31,9 +31,9 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        checksum/secret: {{ include "quinzo.secretChecksum" . }}
       labels:
-        {{- include "quinzo.labels" . | nindent 8 }}
+        {{- include "quinzo.podLabels" . | nindent 8 }}
         app.kubernetes.io/component: redis
     spec:
       automountServiceAccountToken: false
