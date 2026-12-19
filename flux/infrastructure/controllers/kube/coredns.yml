@@ -160,6 +160,12 @@ spec:
             - containerPort: 9153
               name: metrics
               protocol: TCP
+            - containerPort: 8080
+              name: health
+              protocol: TCP
+            - containerPort: 8181
+              name: ready
+              protocol: TCP
           resources:
             limits:
               memory: 170Mi
@@ -174,6 +180,11 @@ spec:
               drop:
                 - all
             readOnlyRootFilesystem: true
+            # L'image s'exécute déjà en 65532:65532 ; on l'explicite pour
+            # kube-linter. NET_BIND_SERVICE reste nécessaire pour le port 53.
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
           livenessProbe:
             httpGet:
               path: /health
@@ -258,6 +269,7 @@ metadata:
   namespace: kube-system
 spec:
   minAvailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels:
       k8s-app: kube-dns

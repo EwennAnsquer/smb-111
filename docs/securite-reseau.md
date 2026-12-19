@@ -152,7 +152,12 @@ montée de version. CoreDNS est déployé par Flux
 
 - 2 réplicas sur des nœuds distincts (`podAntiAffinity` et
   `topologySpreadConstraints` par hostname en `DoNotSchedule`) ;
-- un `PodDisruptionBudget` `coredns` en `minAvailable: 1` ;
+- un `PodDisruptionBudget` `coredns` en `minAvailable: 1`, avec
+  `unhealthyPodEvictionPolicy: AlwaysAllow` ;
+- un conteneur non-root (UID/GID `65532`, `runAsNonRoot: true`, identiques à
+  l'utilisateur par défaut de l'image), qui conserve la capability
+  `NET_BIND_SERVICE` pour écouter sur le port 53, et déclare les ports `8080`
+  (`health`) et `8181` (`ready`) utilisés par les probes ;
 - le Service `kube-dns` conservé avec la ClusterIP `10.43.0.10` ;
 - le Corefile k3s et les upstreams actuels préservés à l'identique dans le
   ConfigMap `kube-system/coredns-config` (`forward . /etc/resolv.conf`,
