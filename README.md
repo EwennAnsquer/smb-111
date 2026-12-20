@@ -21,6 +21,12 @@ Les secrets de configuration (variables Terraform, secrets Ansible et Kubernetes
 
 Les services sont exposés sous `*.smb-111.azby.fr` (ex. `longhorn.smb-111.azby.fr`, `auth.smb-111.azby.fr`) et protégés par Authelia.
 
+### Documentation technique et conformité
+
+- **Choix de l'applicatif** : [docs/note-choix-applicatif.md](docs/note-choix-applicatif.md) — vérification des sept conditions du §1.1 pour Quinzo, options de conception, compromis et limites.
+- **Évolutions du SI** : [docs/evolutions-si.md](docs/evolutions-si.md) — hybride, multicloud, edge computing et IaC, appuyés sur des sources externes datées.
+- **RGPD et journalisation** : [docs/rgpd-journalisation.md](docs/rgpd-journalisation.md) — chaîne Traefik/Alloy/Loki, base légale, minimisation, rétention de 7 jours, chiffrement des Secrets et limites actuelles.
+
 ### Ordre de réconciliation Flux
 
 Les `Kustomization` Flux s'enchaînent par dépendances :
