@@ -23,8 +23,12 @@ L'image réellement déployée est `azby/smb-111:1.0.1` (Docker Hub), épinglée
 dans le HelmRelease : `sha256:f6ba4574b0525a862bab90cbf5a66958c60b1250949e74609b5dc83ec0136e8d`.
 Elle embarque déjà le mode multi-réplicas (ioredis, adaptateur Socket.IO, leader election).
 
+Le code source de l'application est dans [`apps/quinzo`](../../../../apps/quinzo) (voir son
+[README](../../../../apps/quinzo/README.md)) : le contexte de build est ce dossier, pas la
+racine du dépôt.
+
 ```bash
-docker build -t azby/smb-111:1.0.1 .
+docker build -t azby/smb-111:1.0.1 apps/quinzo
 docker push azby/smb-111:1.0.1
 ```
 
@@ -90,7 +94,7 @@ Il n'existe **pas** d'image `1.1.0` sur Docker Hub (`azby/smb-111` ne propose qu
 Pour publier une nouvelle version :
 
 ```bash
-docker build -t azby/smb-111:1.1.0 .
+docker build -t azby/smb-111:1.1.0 apps/quinzo
 docker push azby/smb-111:1.1.0
 docker buildx imagetools inspect azby/smb-111:1.1.0   # relever le digest
 ```

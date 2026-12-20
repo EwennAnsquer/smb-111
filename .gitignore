@@ -47,3 +47,9 @@ config-k3s
 .idea/
 *.swp
 *.log
+
+# --- Application Quinzo (dépendances et données de runtime) ---
+apps/quinzo/node_modules/
+apps/quinzo/data/
+apps/quinzo/admin.json
+apps/quinzo/admin-mot-de-passe.txt
