@@ -1,0 +1,164 @@
+%% SMB-111 — flux réseau principaux et matrice simplifiée
+%% Source de vérité : docs/securite-reseau.md (sections « Matrice des flux »
+%% et « Exceptions et choix »), README.md et les NetworkPolicy de flux/.
+%% Ne pas ajouter de flux qui ne figure pas dans ces sources.
+flowchart LR
+  subgraph EXT["Zone externe — non maîtrisée"]
+    USERS["Utilisateurs<br/>LAN / Internet"]
+    DNS["DNS interne<br/>192.168.1.105"]
+    ACME["Internet<br/>Let's Encrypt / API OVH"]
+    TSADMIN["Administrateur<br/>Tailscale"]
+    NOTIF["Discord / SMTP"]
+  end
+
+  subgraph EDGE["Bordure — LAN 192.168.1.0/24"]
+    VIP["VIP 192.168.1.210<br/>kube-vip + svclb"]
+    TRAEFIK["Traefik<br/>8000 / 8443"]
+  end
+
+  subgraph IAM["Identité — namespaces isolés"]
+    AUTH["Authelia<br/>9091"]
+    LLDAP["LLDAP<br/>3890 / 17170"]
+    BOOT["CronJob bootstrap<br/>lldap-system"]
+  end
+
+  subgraph APPS["Applications"]
+    QUINZO["Quinzo<br/>3000"]
+    REDIS[("Redis<br/>6379")]
+    LHUI["Longhorn UI<br/>80"]
+  end
+
+  subgraph OBS["Observabilité — monitoring-system"]
+    GRAF["Grafana<br/>3000"]
+    VMS["vmsingle<br/>8428"]
+    VMALERT["vmalert<br/>8080"]
+    ALERT["Alertmanager<br/>9093"]
+    LOKI["Loki<br/>3100"]
+    ALLOY["Alloy"]
+    VMAGENT["vmagent"]
+  end
+
+  subgraph SYS["Système — kube-system et nœuds"]
+    API["API Kubernetes<br/>6443"]
+    KUBELET["kubelets<br/>10250"]
+    ETCD["etcd<br/>2381"]
+    COREDNS["CoreDNS<br/>53 / 9153"]
+    NODEEXP["node-exporter<br/>9100"]
+    KSM["kube-state-metrics<br/>8080"]
+    CM["cert-manager<br/>webhooks 10250 / 8443"]
+    SECRETS["Sauvegarde secrets<br/>k3s-master-0"]
+  end
+
+  subgraph STO["Stockage et sauvegardes"]
+    LH["Longhorn<br/>9500 / iSCSI 3260"]
+    NFS[("NFS pve<br/>192.168.1.240:2049")]
+  end
+
+  TS["Tailscale operator<br/>+ connector"]
+
+  subgraph MAT["Matrice simplifiée — détail dans docs/securite-reseau.md"]
+    M1["AUTORISÉ — Traefik → Authelia 9091, LLDAP 17170, apps et monitoring"]
+    M2["AUTORISÉ — Authelia → LLDAP 3890 ; bootstrap → LLDAP 17170"]
+    M3["AUTORISÉ — vmagent → API, kubelets, etcd, CoreDNS, Longhorn"]
+    M4["AUTORISÉ — Longhorn, etcd et secrets → NFS 192.168.1.240:2049"]
+    M5["REFUSÉ — pod isolé → autre namespace hors règles explicites"]
+    M6["REFUSÉ — externe → API Traefik 8080 ou métriques 9100"]
+    M7["EXCEPTION — egress ouvert : monitoring, Traefik, Longhorn, Tailscale"]
+  end
+
+  subgraph LEG["Légende"]
+    L1["Rectangle — composant ou namespace"]
+    L2[("Cylindre — stockage persistant")]
+    L3["Trait plein — flux autorisé"]
+    L4["Pointillés — DNS, supervision ou administration"]
+    L5["Trait épais — flux de sauvegarde"]
+    L6["Rouge — zone externe non maîtrisée"]
+    L7["Orange — bordure / ingress"]
+    L8["Violet — identité"]
+    L9["Turquoise — applications"]
+    L10["Mauve — observabilité"]
+    L11["Bleu — système / control plane"]
+    L12["Vert — stockage"]
+    L13["Jaune — sauvegarde NFS"]
+  end
+
+  USERS -->|"HTTPS 443"| VIP
+  USERS -.->|"DNS"| DNS
+  TSADMIN -->|"Tailscale"| TS
+  TS -->|"route 192.168.1.210/32"| VIP
+  VIP -->|"80 / 443"| TRAEFIK
+  DNS -.->|"résolution"| TRAEFIK
+  TRAEFIK -->|"ForwardAuth 80→9091"| AUTH
+  TRAEFIK -->|"web 17170"| LLDAP
+  TRAEFIK -->|"80"| LHUI
+  TRAEFIK -->|"80→3000"| GRAF
+  TRAEFIK -->|"8428"| VMS
+  TRAEFIK -->|"8080"| VMALERT
+  TRAEFIK -->|"9093"| ALERT
+  TRAEFIK -->|"3000"| QUINZO
+  AUTH -->|"LDAP 3890"| LLDAP
+  BOOT -->|"17170"| LLDAP
+  API -->|"OIDC"| AUTH
+  CM -->|"webhooks"| API
+  CM -->|"DNS-01 / 443"| ACME
+  CM -.->|"DNS 53"| DNS
+  QUINZO -->|"6379"| REDIS
+  QUINZO -.->|"DNS 53"| COREDNS
+  ALLOY -->|"6443"| API
+  ALLOY -->|"3100"| LOKI
+  VMAGENT -->|"6443"| API
+  VMAGENT -->|"10250"| KUBELET
+  VMAGENT -->|"9100"| NODEEXP
+  VMAGENT -->|"8080"| KSM
+  VMAGENT -->|"9153"| COREDNS
+  VMAGENT -->|"2381"| ETCD
+  VMAGENT -->|"9500"| LH
+  VMAGENT -->|"écrit"| VMS
+  VMALERT -->|"8428"| VMS
+  VMALERT -->|"9093"| ALERT
+  GRAF -->|"8428"| VMS
+  GRAF -->|"3100"| LOKI
+  GRAF -->|"443 plugins"| ACME
+  ALERT -->|"443 / 587"| NOTIF
+  LH ==>|"sauvegardes 2049"| NFS
+  ETCD ==>|"snapshots 03:30"| NFS
+  SECRETS ==>|"archives 03:45"| NFS
+
+  classDef ext fill:#fde2e2,stroke:#c0392b,color:#5b1a1a
+  classDef edge fill:#ffe9cc,stroke:#d35400,color:#5a2d00
+  classDef iam fill:#ede9fe,stroke:#7c3aed,color:#2e1065
+  classDef app fill:#ccfbf1,stroke:#0d9488,color:#042f2e
+  classDef obs fill:#f3e8ff,stroke:#9333ea,color:#3b0764
+  classDef sys fill:#dbeafe,stroke:#2563eb,color:#0b2a5b
+  classDef data fill:#dcfce7,stroke:#16a34a,color:#052e16
+  classDef backup fill:#fef3c7,stroke:#b45309,color:#451a03
+  classDef matrix fill:#f9fafb,stroke:#6b7280,color:#111827
+  classDef legend fill:#ffffff,stroke:#9ca3af,color:#111827
+
+  class USERS,DNS,ACME,TSADMIN,NOTIF ext
+  class VIP,TRAEFIK edge
+  class AUTH,LLDAP,BOOT iam
+  class QUINZO,REDIS,LHUI app
+  class GRAF,VMS,VMALERT,ALERT,LOKI,ALLOY,VMAGENT obs
+  class API,KUBELET,ETCD,COREDNS,NODEEXP,KSM,CM,SECRETS,TS sys
+  class LH,NFS data
+  class M1,M2,M3,M4,M5,M6,M7 matrix
+  class L1,L2,L3,L4,L5 legend
+  class L6 ext
+  class L7 edge
+  class L8 iam
+  class L9 app
+  class L10 obs
+  class L11 sys
+  class L12 data
+  class L13 backup
+
+  style EXT fill:#fff5f5,stroke:#c0392b,stroke-width:2px,stroke-dasharray: 6 4
+  style EDGE fill:#fff7ed,stroke:#d35400,stroke-width:2px
+  style IAM fill:#f5f3ff,stroke:#7c3aed
+  style APPS fill:#f0fdfa,stroke:#0d9488
+  style OBS fill:#faf5ff,stroke:#9333ea
+  style SYS fill:#eff6ff,stroke:#2563eb
+  style STO fill:#f0fdf4,stroke:#16a34a
+  style MAT fill:#f9fafb,stroke:#6b7280,stroke-dasharray: 6 4
+  style LEG fill:#ffffff,stroke:#9ca3af,stroke-dasharray: 6 4
