@@ -1,0 +1,160 @@
+%% SMB-111 — architecture logique et fonctionnelle du SI
+%% Source de vérité : README.md, docs/securite-reseau.md,
+%% terraform/terraform.tfvars.json et ansible/group_vars/all.yml.
+%% Schéma de maintenance : ne pas inventer de composant ou de flux.
+flowchart TB
+  subgraph EXT["Zone externe — non maîtrisée"]
+    direction TB
+    U["Utilisateurs<br/>LAN / Internet"]
+    DNS["DNS interne<br/>192.168.1.105"]
+    ACME["Internet<br/>Let's Encrypt / API OVH"]
+    TSADMIN["Administrateur<br/>Tailscale"]
+    NOTIF["Discord / SMTP"]
+  end
+
+  subgraph LAN["Zone LAN — 192.168.1.0/24"]
+    direction TB
+    VIP["VIP 192.168.1.210<br/>kube-vip en mode ARP"]
+    subgraph CLUSTER["Cluster K3s — pods 10.42.0.0/16 · services 10.43.0.0/16"]
+      direction TB
+      API["API Kubernetes<br/>VIP:6443"]
+      COREDNS["CoreDNS<br/>10.43.0.10"]
+      K3S["K3s v1.37.2<br/>3 servers/etcd + 2 agents"]
+      TSO["Tailscale operator<br/>+ connector"]
+      subgraph EDGE["Bordure"]
+        TRAEFIK["Traefik<br/>8000 / 8443"]
+        CM["cert-manager<br/>+ webhook OVH"]
+      end
+      subgraph IAM["Identité"]
+        AUTH["Authelia<br/>SSO / OIDC / ForwardAuth"]
+        LLDAP["LLDAP<br/>annuaire LDAP"]
+      end
+      subgraph DATA["Données"]
+        LH["Longhorn<br/>2 réplicas / volume"]
+        LHUI["Longhorn UI"]
+      end
+      subgraph OBS["Observabilité"]
+        GRAF["Grafana"]
+        VM["VictoriaMetrics<br/>vmsingle + vmagent"]
+        VMALERT["vmalert"]
+        AM["Alertmanager"]
+        LOKI["Loki"]
+        ALLOY["Alloy"]
+      end
+      subgraph APPS["Applications"]
+        Q["Quinzo"]
+        R[("Redis / Valkey")]
+      end
+    end
+  end
+
+  subgraph PVE["Infrastructure physique — hôtes Proxmox VE indépendants"]
+    direction LR
+    subgraph DELL["dell — 192.168.1.200"]
+      M0["k3s-master-0<br/>192.168.1.205<br/>server + etcd"]
+      W0["k3s-worker-0<br/>192.168.1.208<br/>agent"]
+    end
+    subgraph ASUS["asus — 192.168.1.150"]
+      M1["k3s-master-1<br/>192.168.1.206<br/>server + etcd"]
+    end
+    subgraph PVENODE["pve — 192.168.1.240"]
+      M2["k3s-master-2<br/>192.168.1.207<br/>server + etcd"]
+      W1["k3s-worker-1<br/>192.168.1.209<br/>agent"]
+      NFS[("NFS tank/backups<br/>longhorn · etcd · secrets")]
+    end
+  end
+
+  subgraph LEG["Légende"]
+    direction TB
+    L1["Rectangle — VM, service ou composant"]
+    L2[("Cylindre — stockage persistant")]
+    L3["Trait plein — flux applicatif autorisé"]
+    L4["Pointillés — DNS, supervision ou administration"]
+    L5["Trait épais — flux de sauvegarde"]
+    L6["Rouge — zone externe non maîtrisée"]
+    L7["Orange — bordure / ingress"]
+    L8["Bleu — control plane et réseau"]
+    L9["Violet — identité"]
+    L10["Vert — données"]
+    L11["Mauve — observabilité"]
+    L12["Turquoise — applications"]
+    L13["Jaune — sauvegarde NFS"]
+  end
+
+  U -->|"HTTPS 443"| VIP
+  U -.->|"DNS"| DNS
+  TSADMIN -->|"Tailscale"| TSO
+  TSO -->|"route 192.168.1.210/32"| VIP
+  DNS -.->|"résolution"| TRAEFIK
+  VIP -->|"80 / 443"| TRAEFIK
+  TRAEFIK -->|"ForwardAuth 80→9091"| AUTH
+  TRAEFIK -->|"web 17170"| LLDAP
+  TRAEFIK -->|"80"| LHUI
+  TRAEFIK -->|"80→3000"| GRAF
+  TRAEFIK -->|"8428"| VM
+  TRAEFIK -->|"8080"| VMALERT
+  TRAEFIK -->|"9093"| AM
+  TRAEFIK -->|"3000"| Q
+  AUTH -->|"LDAP 3890"| LLDAP
+  API -->|"OIDC"| AUTH
+  CM -->|"webhooks"| API
+  CM -->|"DNS-01 / API 443"| ACME
+  CM -.->|"DNS 53"| DNS
+  Q -->|"6379"| R
+  ALLOY -->|"logs 3100"| LOKI
+  ALLOY -->|"6443"| API
+  VM -->|"scrape"| API
+  VMALERT -->|"8428"| VM
+  VMALERT -->|"9093"| AM
+  GRAF -->|"8428"| VM
+  GRAF -->|"3100"| LOKI
+  AM -->|"443 / 587"| NOTIF
+  LH -->|"sauvegardes NFS 2049"| NFS
+  M0 -.->|"snapshots etcd"| NFS
+  M1 -.->|"snapshots etcd"| NFS
+  M2 -.->|"snapshots etcd"| NFS
+  K3S -.->|"s'exécute sur les 5 VMs"| PVE
+
+  classDef ext fill:#fde2e2,stroke:#c0392b,color:#5b1a1a
+  classDef edge fill:#ffe9cc,stroke:#d35400,color:#5a2d00
+  classDef ctrl fill:#dbeafe,stroke:#2563eb,color:#0b2a5b
+  classDef iam fill:#ede9fe,stroke:#7c3aed,color:#2e1065
+  classDef data fill:#dcfce7,stroke:#16a34a,color:#052e16
+  classDef obs fill:#f3e8ff,stroke:#9333ea,color:#3b0764
+  classDef app fill:#ccfbf1,stroke:#0d9488,color:#042f2e
+  classDef backup fill:#fef3c7,stroke:#b45309,color:#451a03
+  classDef host fill:#e5e7eb,stroke:#4b5563,color:#111827
+  classDef legend fill:#ffffff,stroke:#9ca3af,color:#111827
+
+  class U,DNS,ACME,TSADMIN,NOTIF ext
+  class VIP,TRAEFIK,CM edge
+  class API,COREDNS,K3S,TSO ctrl
+  class AUTH,LLDAP iam
+  class LH,LHUI data
+  class GRAF,VM,VMALERT,AM,LOKI,ALLOY obs
+  class Q,R app
+  class M0,M1,M2,W0,W1 host
+  class NFS backup
+  class L1,L2,L3,L4,L5 legend
+  class L6 ext
+  class L7 edge
+  class L8 ctrl
+  class L9 iam
+  class L10 data
+  class L11 obs
+  class L12 app
+  class L13 backup
+
+  style EXT fill:#fff5f5,stroke:#c0392b,stroke-width:2px,stroke-dasharray: 6 4
+  style LAN fill:#eff6ff,stroke:#2563eb,stroke-width:2px
+  style CLUSTER fill:#f8fafc,stroke:#2563eb,stroke-width:2px
+  style EDGE fill:#fff7ed,stroke:#d35400
+  style IAM fill:#f5f3ff,stroke:#7c3aed
+  style DATA fill:#f0fdf4,stroke:#16a34a
+  style OBS fill:#faf5ff,stroke:#9333ea
+  style APPS fill:#f0fdfa,stroke:#0d9488
+  style PVE fill:#f3f4f6,stroke:#4b5563,stroke-width:2px
+  style DELL fill:#ffffff,stroke:#9ca3af
+  style ASUS fill:#ffffff,stroke:#9ca3af
+  style PVENODE fill:#ffffff,stroke:#9ca3af
+  style LEG fill:#ffffff,stroke:#9ca3af,stroke-dasharray: 6 4
