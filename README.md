@@ -28,6 +28,8 @@ Le code source de l'application Quinzo est versionné dans [`apps/quinzo`](apps/
 - **Choix de l'applicatif** : [docs/note-choix-applicatif.md](docs/note-choix-applicatif.md) — vérification des sept conditions du §1.1 pour Quinzo, options de conception, compromis et limites.
 - **Évolutions du SI** : [docs/evolutions-si.md](docs/evolutions-si.md) — hybride, multicloud, edge computing et IaC, appuyés sur des sources externes datées.
 - **RGPD et journalisation** : [docs/rgpd-journalisation.md](docs/rgpd-journalisation.md) — chaîne Traefik/Alloy/Loki, base légale, minimisation, rétention de 7 jours, chiffrement des Secrets et limites actuelles.
+- **Audit de l'API Kubernetes** : [docs/audit-api-k3s.md](docs/audit-api-k3s.md) — politique minimisée, collecte Alloy vers Loki, rétention, application en fenêtre maîtrisée et retour arrière.
+- **Schémas du SI** : [docs/schemas/README.md](docs/schemas/README.md) — schémas logique et réseau Mermaid, légendes de notation et rendu des exports.
 
 ### Ordre de réconciliation Flux
 
