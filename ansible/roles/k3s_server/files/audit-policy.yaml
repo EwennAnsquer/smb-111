@@ -1,0 +1,107 @@
+# Politique d'audit de kube-apiserver (SMB-111 / TEC03).
+# Objectif : tracer les actions d'administration sans saturer les masters ni
+# journaliser de contenu sensible (Secrets, jetons, corps de requêtes banals).
+#
+# - Niveau par défaut : Metadata (utilisateur, verbe, ressource, statut, horodatage).
+# - RequestResponse uniquement pour les écritures d'administration sensibles
+#   (RBAC, admission, CRD, nœuds, workloads, accès interactifs aux pods).
+# - Bruit technique (events, leases, sondes de santé) entièrement ignoré.
+# - Les Secrets et jetons restent en Metadata : leur corps n'est jamais écrit
+#   dans le journal, qui est ensuite envoyé vers Loki.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+
+# Une seule ligne par requête : évite de doubler le volume avec la phase
+# RequestReceived (la phase ResponseComplete reste enregistrée).
+omitStages:
+  - RequestReceived
+
+rules:
+  # Bruit de contrôle : events, leases de leader election (kube-vip, etc.) et
+  # sondes de santé de l'API. Inutiles pour l'audit des actions d'administration.
+  - level: None
+    resources:
+      - group: ""
+        resources: ["events"]
+      - group: "events.k8s.io"
+        resources: ["events"]
+      - group: "coordination.k8s.io"
+        resources: ["leases"]
+  - level: None
+    nonResourceURLs:
+      - "/healthz*"
+      - "/livez*"
+      - "/readyz*"
+      - "/metrics"
+      - "/version"
+
+  # Secrets et jetons de ServiceAccount : jamais de Request/RequestResponse,
+  # même en écriture, pour ne pas exposer leur contenu dans le journal.
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets", "serviceaccounts/token"]
+
+  # Écritures RBAC : qui accorde, modifie ou retire des droits.
+  - level: RequestResponse
+    resources:
+      - group: "rbac.authorization.k8s.io"
+        resources:
+          - "roles"
+          - "rolebindings"
+          - "clusterroles"
+          - "clusterrolebindings"
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
+
+  # Admission, CRD et certificats : surface critique du control plane.
+  - level: RequestResponse
+    resources:
+      - group: "admissionregistration.k8s.io"
+        resources: ["*"]
+      - group: "apiextensions.k8s.io"
+        resources: ["customresourcedefinitions"]
+      - group: "certificates.k8s.io"
+        resources:
+          - "certificatesigningrequests"
+          - "certificatesigningrequests/approval"
+          - "certificatesigningrequests/status"
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
+
+  # Objets cluster-scoped et stockage administrés directement.
+  - level: RequestResponse
+    resources:
+      - group: ""
+        resources:
+          - "nodes"
+          - "namespaces"
+          - "persistentvolumes"
+          - "serviceaccounts"
+      - group: "storage.k8s.io"
+        resources: ["storageclasses", "csidrivers"]
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
+
+  # Déploiements et travaux : conserve le manifeste appliqué par un admin.
+  # Les mises à jour de statut par les contrôleurs sont hors de ce filtre.
+  - level: RequestResponse
+    resources:
+      - group: "apps"
+        resources: ["deployments", "daemonsets", "statefulsets"]
+      - group: "batch"
+        resources: ["jobs", "cronjobs"]
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
+
+  # Accès interactifs et proxys vers les pods/services : équivalent d'un accès
+  # shell ou réseau, à tracer avec le corps de la requête/réponse.
+  - level: RequestResponse
+    resources:
+      - group: ""
+        resources:
+          - "pods/exec"
+          - "pods/attach"
+          - "pods/portforward"
+          - "pods/proxy"
+          - "services/proxy"
+    verbs: ["create", "get"]
+
+  # Tout le reste (lectures, écritures applicatives, statuts...) en Metadata.
+  - level: Metadata
