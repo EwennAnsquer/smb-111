@@ -23,6 +23,12 @@ Les services sont exposés sous `*.smb-111.azby.fr` (ex. `longhorn.smb-111.azby.
 
 Le code source de l'application Quinzo est versionné dans [`apps/quinzo`](apps/quinzo) et sert à construire l'image `azby/smb-111:1.0.1`, épinglée par digest dans le `HelmRelease`. Son déploiement est décrit dans [`flux/apps/quinzo/chart/README.md`](flux/apps/quinzo/chart/README.md).
 
+### Documentation technique et conformité
+
+- **Choix de l'applicatif** : [docs/note-choix-applicatif.md](docs/note-choix-applicatif.md) — vérification des sept conditions du §1.1 pour Quinzo, options de conception, compromis et limites.
+- **Évolutions du SI** : [docs/evolutions-si.md](docs/evolutions-si.md) — hybride, multicloud, edge computing et IaC, appuyés sur des sources externes datées.
+- **RGPD et journalisation** : [docs/rgpd-journalisation.md](docs/rgpd-journalisation.md) — chaîne Traefik/Alloy/Loki, base légale, minimisation, rétention de 7 jours, chiffrement des Secrets et limites actuelles.
+
 ### Ordre de réconciliation Flux
 
 Les `Kustomization` Flux s'enchaînent par dépendances :
