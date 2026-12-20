@@ -21,6 +21,8 @@ Les secrets de configuration (variables Terraform, secrets Ansible et Kubernetes
 
 Les services sont exposés sous `*.smb-111.azby.fr` (ex. `longhorn.smb-111.azby.fr`, `auth.smb-111.azby.fr`) et protégés par Authelia.
 
+Le code source de l'application Quinzo est versionné dans [`apps/quinzo`](apps/quinzo) et sert à construire l'image `azby/smb-111:1.0.1`, épinglée par digest dans le `HelmRelease`. Son déploiement est décrit dans [`flux/apps/quinzo/chart/README.md`](flux/apps/quinzo/chart/README.md).
+
 ### Ordre de réconciliation Flux
 
 Les `Kustomization` Flux s'enchaînent par dépendances :
