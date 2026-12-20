@@ -19,6 +19,25 @@
     group: root
     mode: '0700'
 
+# Le journal d'audit peut contenir des métadonnées d'administration sensibles :
+# répertoire root-only. Alloy tourne en root et lit /var/log en lecture seule.
+- name: Créer le répertoire du journal d'audit de l'API
+  ansible.builtin.file:
+    path: "{{ k3s_server_audit_log_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Déposer la politique d'audit de l'API Kubernetes
+  ansible.builtin.copy:
+    src: audit-policy.yaml
+    dest: "{{ k3s_server_audit_policy_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+  register: k3s_server_audit_policy
+
 - name: Configurer K3s (métriques etcd, désactivation de traefik et CoreDNS natifs)
   ansible.builtin.template:
     src: k3s-config.yaml.j2
@@ -28,11 +47,16 @@
     mode: '0644'
   register: k3s_server_config
 
+# Un redémarrage de k3s est nécessaire pour recharger les arguments de
+# kube-apiserver, y compris lorsque seule la politique d'audit change. Le play
+# masters est en serial: 1 : les nœuds redémarrent un par un.
 - name: Redémarrer K3s pour appliquer la configuration (nœuds déjà installés)
   ansible.builtin.systemd:
     name: k3s
     state: restarted
-  when: k3s_server_already_installed.stat.exists and k3s_server_config.changed
+  when:
+    - k3s_server_already_installed.stat.exists
+    - k3s_server_config.changed or k3s_server_audit_policy.changed
 
 - name: Initialiser le cluster K3s (premier master uniquement)  # noqa: command-instead-of-module
   ansible.builtin.shell: |

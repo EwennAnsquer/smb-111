@@ -26,6 +26,14 @@ kube-apiserver-arg:
   - "oidc-username-prefix=oidc:"
   - "oidc-groups-claim=groups"
   - "oidc-groups-prefix=oidc:"
+  # Audit log de l'API (SMB-111 / TEC03) : politique déposée par le rôle,
+  # journal sous /var/log pour lecture par Alloy, rotation bornée par
+  # kube-apiserver (maxage/maxbackup/maxsize).
+  - "audit-policy-file={{ k3s_server_audit_policy_file }}"
+  - "audit-log-path={{ k3s_server_audit_log_path }}"
+  - "audit-log-maxage={{ k3s_server_audit_log_maxage }}"
+  - "audit-log-maxbackup={{ k3s_server_audit_log_maxbackup }}"
+  - "audit-log-maxsize={{ k3s_server_audit_log_maxsize }}"
 # cluster-init uniquement sur le premier master : les autres rejoignent
 # le cluster existant via la VIP.
 {% if inventory_hostname == groups['masters'][0] %}
