@@ -37,7 +37,7 @@ de restaurer des données supprimées ou altérées via NFS.
 
 | Donnée | Mécanisme | Fréquence | Rétention | Emplacement |
 |---|---|---|---|---|
-| Volumes Longhorn (lldap, Authelia, Grafana, VictoriaMetrics, Alertmanager, Loki, Redis Quinzo) | RecurringJob `daily-backup` (groupe `default`) | Tous les jours à 02:00 | 14 backups par volume (~2 semaines) | Cible NFS `nfs://192.168.1.240:/tank/backups/longhorn`, sans identifiant S3 |
+| Volumes Longhorn (lldap, Authelia, Grafana, VictoriaMetrics, Alertmanager (2 PVC RWO), Loki, Redis Quinzo) | RecurringJob `daily-backup` (groupe `default`) | Tous les jours à 02:00 | 14 backups par volume (~2 semaines) | Cible NFS `nfs://192.168.1.240:/tank/backups/longhorn`, sans identifiant S3 |
 | etcd | `etcd-snapshot-schedule-cron` de K3s | Tous les jours à 03:00 | 14 snapshots par master | `/var/backups/k3s-etcd` sur chaque master |
 | Snapshots etcd hors site | `rclone` via `etcd-offsite-export.timer` (rôle Ansible `etcd_offsite`) | Tous les jours à 03:30 | 30 jours (`rclone delete --min-age`) | `/mnt/backups/etcd/<master>/` sur `tank-backups` (`pve`) |
 | Clé de chiffrement des Secrets K3s (`encryption-config.json`, `encryption-state.json`) | Copie scellée avec le jeton etcd | À l'activation et à chaque rotation | — | Coffre hors ligne (jamais `tank-backups`, jamais Git) |
@@ -69,7 +69,21 @@ Les services à mono-réplica (Authelia, LLDAP, Redis Quinzo) ne sont pas couver
 par un PodDisruptionBudget : un `minAvailable: 1` bloquerait indéfiniment les
 drains, et un `maxUnavailable: 1` n'apporterait aucune protection. Leur
 indisponibilité est donc assumée et encadrée par la fenêtre de maintenance
-ci-dessous. Quinzo et Traefik conservent leur PDB `minAvailable: 1`.
+ci-dessous. Quinzo, Traefik et Alertmanager conservent leur PDB
+`minAvailable: 1`.
+
+Alertmanager est déployé en 2 réplicas avec anti-affinité stricte de pod : les
+deux pods sont sur deux nœuds distincts, chacun avec son propre PVC Longhorn
+RWO (volumeClaimTemplate du StatefulSet). Le gossip Alertmanager (`:9094`)
+relie les deux réplicas, et vmalert notifie les deux URLs de pods. Si un nœud
+tombe ou si le pod d'un réplica reste bloqué `Terminating` avec son
+`VolumeAttachment` sur le nœud mort, l'autre réplica continue de recevoir les
+alertes et d'envoyer les notifications. Limite restante : la perte simultanée
+des deux nœuds, un volume Longhorn bloqué affectant les deux réplicas ou une
+panne de la chaîne de notification (Discord/SMTP) restent des points de
+défaillance non couverts ; dans ces cas, au moins un PVC ou VolumeAttachment
+peut nécessiter une intervention manuelle (suppression forcée du pod ou
+nettoyage du VolumeAttachment après récupération du nœud).
 
 RPO = perte de données maximale ; RTO = délai cible de retour au service. Les
 RTO supposent Longhorn sain et une capacité de scheduling disponible : pendant
@@ -82,6 +96,7 @@ un incident Longhorn ou DNS, ils ne sont pas garantis.
 | Redis Quinzo | ≤ 1 s (AOF `everysec`) ; ≤ 24 h pour une perte de volume | ≤ 3 min (pod) ; ≤ 30 min (restauration) | Coupure de 1 à 3 min : `/readyz` échoue sur tous les pods Quinzo, parties en cours interrompues, leader réélu au retour |
 | Quinzo | 0 (état dans Redis) | 0 | Transparent avec 2 réplicas et le PDB `minAvailable: 1` |
 | Traefik | N/A | 0 | Transparent avec 2 réplicas et le PDB `minAvailable: 1` |
+| Alertmanager | 0 pour un redémarrage de pod ; silences/nflog répliqués par gossip ; ≤ 24 h pour une perte de volume | ≤ 2 min (bascule sur le réplica survivant) ; ≤ 30 min (restauration) | Transparent avec 2 réplicas sur deux nœuds distincts et PDB `minAvailable: 1` ; un réplica bloqué sur un nœud mort n'empêche pas l'autre de notifier |
 
 ### Fenêtre de maintenance
 
@@ -950,6 +965,11 @@ kubectl -n monitoring-system exec \
 kubectl -n monitoring-system get pod \
   -l app.kubernetes.io/name=vmsingle
 kubectl -n monitoring-system get pod | grep -E 'vmalert|vmalertmanager'
+# Doit afficher 2 pods vmalertmanager Running 2/2 sur deux nœuds différents.
+kubectl -n monitoring-system get pod \
+  -l app.kubernetes.io/name=vmalertmanager -o wide
+kubectl -n monitoring-system get pdb | grep vmalertmanager
+kubectl -n monitoring-system get pvc | grep vmalertmanager
 ```
 
 ### Vérifier le chargement des règles
@@ -1013,6 +1033,8 @@ Consigner chaque test (date, environnement, volume/snapshot, résultat) :
 | 2026-12-19 | Notifications | `TestNotification` (Discord + email) | OK : routée vers `admins`, compteurs Discord/email 29→30, 0 échec, alerte résolue | OpenCode |
 | 2026-12-19 | etcd | 3 snapshots locaux + 3 copies NFS | OK : `etcdutl snapshot status` valide, SHA-256 identiques local/copie | OpenCode |
 | 2026-12-19 | etcd | Restauration complète | Non exécutée : procédure et checklist de fenêtre jetable documentées | OpenCode |
+| 2026-12-25 | Alertmanager HA | 2 réplicas + 2 PVC + gossip + PDB | OK : pods `Running 2/2` sur `k3s-master-0` et `k3s-master-1`, 2 PVC `Bound`, gossip `ready` avec 2 peers, PDB `minAvailable: 1`, vmalert configuré avec 2 notifiers | OpenCode |
+| 2026-12-25 | Notifications | `TestNotification` (Discord + email) | OK : compteurs Discord/email incrémentés sur le réplica ayant traité l'alerte, 0 échec, alerte résolue | OpenCode |
 | | Secrets | `authelia-oidc` (namespace de test) | | |
 | | Secrets | `sops-age` | | |
 | | Secrets | Déchiffrement archive avec clé escrow | | |
