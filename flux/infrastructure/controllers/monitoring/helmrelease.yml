@@ -119,12 +119,31 @@ spec:
     # Alertmanager : sa configuration (routes + Discord + email) vient du Secret
     # "alertmanager-config" (fichier alertmanager-secret.enc.yml). Quand configSecret
     # est renseigné, le chart n'écrit plus lui-même de config (blackhole par défaut).
+    #
+    # Haute disponibilité : 2 réplicas sur deux nœuds différents.
+    # - Chaque pod garde son propre PVC RWO (volumeClaimTemplate du StatefulSet) :
+    #   le blocage d'un volume sur un nœud mort n'empêche pas l'autre réplica.
+    # - L'anti-affinité stricte empêche les deux pods de tomber sur le même nœud.
+    # - L'opérateur VictoriaMetrics active le gossip :9094 entre les réplicas et
+    #   le chart ajoute les URLs des deux pods comme notifiers de vmalert.
+    # - Le PDB protège au moins un réplica lors des évictions volontaires.
     alertmanager:
       enabled: true
       spec:
+        replicaCount: 2
         configSecret: alertmanager-config
         # Adresse publique, utilisée pour le lien "View In Alertmanager" des mails/Discord.
         externalURL: https://alertmanager.smb-111.azby.fr
+        affinity:
+          podAntiAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: vmalertmanager
+                    app.kubernetes.io/instance: vm-stack-victoria-metrics-k8s-stack
+                topologyKey: kubernetes.io/hostname
+        podDisruptionBudget:
+          minAvailable: 1
         storage:
           volumeClaimTemplate:
             spec:
