@@ -22,7 +22,45 @@ fi
 ALLOW_DIRTY="${ALLOW_DIRTY:-0}"
 ASSUME_YES="${ASSUME_YES:-0}"
 FRESH_INSTALL="${FRESH_INSTALL:-0}"
+SERIALIZE="${SERIALIZE:-0}"
 SSH_WAIT_TIMEOUT="${SSH_WAIT_TIMEOUT:-300}"
+
+usage() {
+  cat <<'EOF'
+Usage : ./deploy.sh [--serial]
+
+Options :
+  --serial    Sérialise Terraform (-parallelism=1) et Ansible (un hôte à la fois)
+              pour limiter les pics de connexions réseau pendant la création.
+  -h, --help  Affiche cette aide.
+
+Variables d'environnement :
+  SERIALIZE=1                 Équivalent à --serial
+  ALLOW_DIRTY=1               Autorise un arbre Git sale (déconseillé)
+  ALLOW_DESTRUCTIVE_PLAN=1    Autorise un plan Terraform destructif
+  FRESH_INSTALL=1             Force un nouveau bootstrap Flux
+  ASSUME_YES=1                Désactive les confirmations interactives
+  SSH_WAIT_TIMEOUT=<sec>      Timeout d'attente SSH par hôte (défaut 300)
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --serial)
+      SERIALIZE=1
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Erreur : option inconnue : $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
 
 # FRESH_CLUSTER est l'ancien nom, conservé comme alias déprécié
 if [ -n "${FRESH_CLUSTER:-}" ]; then
@@ -39,6 +77,21 @@ case "$FRESH_INSTALL" in
     exit 1
     ;;
 esac
+
+case "$SERIALIZE" in
+  0 | 1) ;;
+  *)
+    echo "Erreur : SERIALIZE doit valoir 0 ou 1 (reçu : $SERIALIZE)."
+    exit 1
+    ;;
+esac
+
+TERRAFORM_PARALLELISM_ARGS=()
+ANSIBLE_SERIAL_ARGS=()
+if [ "$SERIALIZE" = "1" ]; then
+  TERRAFORM_PARALLELISM_ARGS=(-parallelism=1)
+  ANSIBLE_SERIAL_ARGS=(-e "deploy_serial=1")
+fi
 
 case "$SSH_WAIT_TIMEOUT" in
   '' | *[!0-9]*)
@@ -132,8 +185,13 @@ if [ "$FRESH_INSTALL" = "1" ] &&
   exit 1
 fi
 
+if [ "$SERIALIZE" = "1" ]; then
+  echo -e "\nMode SERIALIZE : Terraform (-parallelism=1) et Ansible (un hôte à la fois)."
+fi
+
 sops -d secrets.enc.tfvars.json >"$TMP_VARS"
-terraform plan -var-file="$TMP_VARS" -lock-timeout=5m -input=false -out="$TMP_PLAN"
+terraform plan -var-file="$TMP_VARS" -lock-timeout=5m -input=false \
+  "${TERRAFORM_PARALLELISM_ARGS[@]}" -out="$TMP_PLAN"
 
 # Un plan qui supprime des ressources (VMs, disques) doit être explicitement autorisé.
 if [ "${ALLOW_DESTRUCTIVE_PLAN:-0}" != "1" ] &&
@@ -143,7 +201,8 @@ if [ "${ALLOW_DESTRUCTIVE_PLAN:-0}" != "1" ] &&
   exit 1
 fi
 
-terraform apply -lock-timeout=5m -auto-approve "$TMP_PLAN"
+terraform apply -lock-timeout=5m -auto-approve \
+  "${TERRAFORM_PARALLELISM_ARGS[@]}" "$TMP_PLAN"
 
 # On se place dans le dossier ansible en avance pour avoir accès à inventory.ini
 cd "$PROJECT_DIR/ansible" || exit 1
@@ -178,7 +237,8 @@ sops -d group_vars/secrets.enc.yml >"$TMP_ANSIBLE_VARS"
 } >>"$TMP_ANSIBLE_VARS"
 
 echo -e "\nLancement du playbook Ansible..."
-ansible-playbook -i inventory.ini playbook.yml -e @"$TMP_ANSIBLE_VARS"
+ansible-playbook -i inventory.ini playbook.yml -e @"$TMP_ANSIBLE_VARS" \
+  "${ANSIBLE_SERIAL_ARGS[@]}"
 
 # 5. Le bootstrap Flux a commité gotk-components.yaml et gotk-sync.yaml sur GitHub
 echo -e "\nMise à jour du dépôt local (fichiers gotk-* générés par Flux)..."

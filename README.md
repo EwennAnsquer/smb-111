@@ -543,10 +543,17 @@ FRESH_INSTALL=1 ASSUME_YES=1 ./deploy.sh
 
 Le script vérifie aussi que Flux n'est plus actif sur le cluster avant un bootstrap neuf ; sinon il s'arrête pour éviter d'écraser une installation en cours. `FRESH_CLUSTER=1` reste accepté comme alias déprécié de `FRESH_INSTALL`.
 
+Pour limiter les pics de connexions réseau pendant la création (Livebox), l'option `--serial` (ou `SERIALIZE=1`) sérialise Terraform et Ansible :
+
+```bash
+./deploy.sh --serial
+```
+
 Paramètres utiles :
 
 | Variable | Défaut | Effet |
 |---|---|---|
+| `SERIALIZE` | `0` | Équivalent à `--serial` : sérialise Terraform (`-parallelism=1`) et Ansible (un hôte à la fois). |
 | `FRESH_INSTALL` | `0` | Force un nouveau bootstrap Flux ; les `gotk-*` sont rafraîchis à l'aplatissement (confirmation demandée). |
 | `ALLOW_DIRTY` | `0` | Autorise un arbre Git sale ; les changements locaux ne seront pas déployés par Flux. |
 | `ALLOW_DESTRUCTIVE_PLAN` | `0` | Autorise un plan Terraform qui supprime des ressources (VMs, disques). |

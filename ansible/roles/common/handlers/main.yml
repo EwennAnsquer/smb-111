@@ -5,6 +5,15 @@
   listen: Appliquer la configuration réseau
   tags: [dns]
 
+- name: Appliquer la désactivation IPv6
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/sysctl
+      - -p
+      - /etc/sysctl.d/99-disable-ipv6.conf
+  changed_when: true
+  tags: [ipv6]
+
 - name: Vider le cache DNS de systemd-resolved
   ansible.builtin.command: resolvectl flush-caches
   changed_when: true

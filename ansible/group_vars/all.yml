@@ -38,6 +38,12 @@ apt_autoremove: false
 # --- Kubeconfig local ---
 local_kubeconfig: "{{ lookup('env', 'HOME') }}/.kube/config-k3s"
 
+# --- Sérialisation Ansible ---
+# Nombre d'hôtes traités simultanément par les plays non déjà limités à 1.
+# "100%" = tous les hôtes en parallèle (défaut) ; 1 = un hôte à la fois,
+# utilisé par `./deploy.sh --serial` pour limiter les pics réseau.
+deploy_serial: "100%"
+
 # --- Sauvegardes sur Proxmox pve (tank-backups) ---
 # Les sauvegardes du cluster (snapshots etcd, secrets, volumes Longhorn) sont
 # écrites dans le pool ZFS tank-backups de pve (192.168.1.240). Chaque usage a
