@@ -25,3 +25,9 @@ spec:
   values:
     crds:
       enabled: true
+    # Le DNS interne (192.168.1.105) sert une zone azby.fr split-horizon sans
+    # les enregistrements TXT _acme-challenge créés par le webhook OVH dans la
+    # zone publique. Faire l'auto-vérification de propagation ACME contre les
+    # résolveurs publics pour éviter que les challenges restent en attente.
+    dns01RecursiveNameservers: "1.1.1.1:53,8.8.8.8:53"
+    dns01RecursiveNameserversOnly: true
