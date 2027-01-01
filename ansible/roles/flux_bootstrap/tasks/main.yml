@@ -142,7 +142,7 @@
           - kubectl
           - apply
           - -f
-          - -
+          - "-"
         stdin: "{{ lookup('file', role_path + '/../../../flux/infrastructure/controllers/kube/coredns.yml') }}"
       environment:
         KUBECONFIG: "{{ flux_bootstrap_kubeconfig }}"
