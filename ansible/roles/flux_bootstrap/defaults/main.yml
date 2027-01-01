@@ -2,11 +2,17 @@
 flux_bootstrap_kubeconfig: /etc/rancher/k3s/k3s.yaml
 flux_bootstrap_namespace: flux-system
 
+# Journal root-only du bootstrap Flux, conservé pour diagnostiquer un échec
+# même si la sortie du terminal est perdue ou masquée par no_log.
+flux_bootstrap_log_dir: /var/log/smb-111
+flux_bootstrap_log_file: "{{ flux_bootstrap_log_dir }}/flux-bootstrap.log"
+flux_bootstrap_log_tail_lines: 120
+
 # Téléchargement vérifié de la CLI Flux : l'archive est comparée au fichier de
 # sommes SHA-256 publié par la release. get_url échoue si l'empreinte est
 # absente ou ne correspond pas. Mettre à jour flux_version (group_vars/all.yml)
 # suffit : les URL en découlent.
-flux_bootstrap_cli_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'arm'}.get(ansible_architecture, 'amd64') }}"
+flux_bootstrap_cli_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'arm'}.get(ansible_facts['architecture'], 'amd64') }}"
 flux_bootstrap_cli_release_url: "https://github.com/fluxcd/flux2/releases/download/v{{ flux_version }}"
 flux_bootstrap_cli_url: "{{ flux_bootstrap_cli_release_url }}/flux_{{ flux_version }}_linux_{{ flux_bootstrap_cli_arch }}.tar.gz"
 flux_bootstrap_cli_checksums_url: "{{ flux_bootstrap_cli_release_url }}/flux_{{ flux_version }}_checksums.txt"

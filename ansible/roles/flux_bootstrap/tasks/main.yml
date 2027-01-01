@@ -29,6 +29,14 @@
     path: "{{ flux_bootstrap_cli_archive }}"
     state: absent
 
+- name: Créer le répertoire root-only du journal de bootstrap Flux
+  ansible.builtin.file:
+    path: "{{ flux_bootstrap_log_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
 - name: Déploiement de Flux sur le cluster
   environment:
     KUBECONFIG: "{{ flux_bootstrap_kubeconfig }}"
@@ -126,17 +134,53 @@
       changed_when: "'secret/authelia-oidc created' in flux_bootstrap_authelia_oidc.stdout or 'secret/authelia-oidc configured' in flux_bootstrap_authelia_oidc.stdout"
 
     - name: Exécuter Flux Bootstrap Github (uniquement au tout premier déploiement)
-      ansible.builtin.command: >
-        flux bootstrap github
-        --owner={{ github_user }}
-        --repository={{ github_repo }}
-        --branch={{ github_branch }}
-        --path={{ target_path }}
-        --personal
-        --reconcile
+      ansible.builtin.shell: |
+        set -o pipefail
+        umask 077
+        log="{{ flux_bootstrap_log_file }}"
+        printf '\n===== %s : début du bootstrap Flux =====\n' "$(date --iso-8601=seconds)" >> "$log"
+        set +e
+        flux bootstrap github \
+          --owner="{{ github_user }}" \
+          --repository="{{ github_repo }}" \
+          --branch="{{ github_branch }}" \
+          --path="{{ target_path }}" \
+          --personal \
+          --reconcile 2>&1 | tee -a "$log"
+        rc=${PIPESTATUS[0]}
+        printf '===== %s : fin du bootstrap Flux (rc=%s) =====\n' "$(date --iso-8601=seconds)" "$rc" >> "$log"
+        exit "$rc"
+      args:
+        executable: /bin/bash
       environment:
         GITHUB_TOKEN: "{{ github_token }}"
       register: flux_bootstrap_result
-      changed_when: true
+      changed_when: flux_bootstrap_result.rc == 0
+      failed_when: false
       when: flux_bootstrap_installed_check.rc != 0
       no_log: true
+
+    - name: Lire les dernières lignes du journal de bootstrap Flux en cas d'échec
+      ansible.builtin.command:
+        argv:
+          - tail
+          - -n
+          - "{{ flux_bootstrap_log_tail_lines }}"
+          - "{{ flux_bootstrap_log_file }}"
+      register: flux_bootstrap_log_tail
+      changed_when: false
+      when:
+        - flux_bootstrap_result is not skipped
+        - flux_bootstrap_result.rc != 0
+      no_log: true
+
+    - name: Échouer explicitement avec la sortie du bootstrap Flux
+      ansible.builtin.fail:
+        msg: |
+          Flux bootstrap a échoué (rc={{ flux_bootstrap_result.rc }}).
+          Journal complet (root-only) : {{ flux_bootstrap_log_file }}
+          Dernières lignes :
+          {{ flux_bootstrap_log_tail.stdout | replace(github_token, '[REDACTED]') }}
+      when:
+        - flux_bootstrap_result is not skipped
+        - flux_bootstrap_result.rc != 0
