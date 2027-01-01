@@ -64,9 +64,11 @@ etcd et la sauvegarde des secrets écrivent directement sur des exports NFS
 dédiés de `192.168.1.240` (`/tank/backups/longhorn`, `/tank/backups/etcd`,
 `/tank/backups/secrets`), limités aux seuls nœuds nécessaires dans le pool ZFS
 `tank/backups` de `pve`. Le CoreDNS embarqué k3s est désactivé au profit d'un
-déploiement Flux hautement disponible (2 réplicas sur des nœuds distincts,
-anti-affinité et PDB), avec le Corefile et les upstreams k3s conservés. Aucun
-`coredns-custom` n'est déployé.
+déploiement hautement disponible (2 réplicas sur des nœuds distincts,
+anti-affinité et PDB), avec le Corefile et les upstreams k3s conservés. Lors
+d'un premier déploiement, Ansible applique ce manifeste avant le bootstrap Flux
+(qui a besoin de résoudre `github.com` pour cloner le dépôt) ; Flux en assure
+ensuite la réconciliation. Aucun `coredns-custom` n'est déployé.
 
 Une panne DNS provoque des `ImagePullBackOff`, des volumes Longhorn `degraded`
 et l'échec des certificats. Détails et vérifications :

@@ -133,6 +133,40 @@
       register: flux_bootstrap_authelia_oidc
       changed_when: "'secret/authelia-oidc created' in flux_bootstrap_authelia_oidc.stdout or 'secret/authelia-oidc configured' in flux_bootstrap_authelia_oidc.stdout"
 
+    # Le CoreDNS embarqué de k3s est désactivé : sans ce déploiement préalable,
+    # Flux ne peut pas résoudre github.com pour cloner le dépôt et son bootstrap
+    # échoue avant d'avoir pu déployer le CoreDNS HA géré par Flux.
+    - name: Déployer CoreDNS avant le bootstrap Flux (dépendance DNS)
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - apply
+          - -f
+          - -
+        stdin: "{{ lookup('file', role_path + '/../../../flux/infrastructure/controllers/kube/coredns.yml') }}"
+      environment:
+        KUBECONFIG: "{{ flux_bootstrap_kubeconfig }}"
+      register: flux_bootstrap_coredns_apply
+      changed_when: >-
+        'created' in flux_bootstrap_coredns_apply.stdout or
+        'configured' in flux_bootstrap_coredns_apply.stdout
+      when: flux_bootstrap_installed_check.rc != 0
+
+    - name: Attendre que CoreDNS soit prêt avant le bootstrap Flux
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - -n
+          - kube-system
+          - rollout
+          - status
+          - deployment/coredns
+          - --timeout=300s
+      environment:
+        KUBECONFIG: "{{ flux_bootstrap_kubeconfig }}"
+      changed_when: false
+      when: flux_bootstrap_installed_check.rc != 0
+
     - name: Exécuter Flux Bootstrap Github (uniquement au tout premier déploiement)
       ansible.builtin.shell: |
         set -o pipefail

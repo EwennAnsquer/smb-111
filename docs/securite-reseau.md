@@ -147,8 +147,10 @@ initContainer `wait-for-redis` et Redis) pour valider l'admission.
 CoreDNS embarqué par k3s est désactivé (`disable: coredns` dans
 `/etc/rancher/k3s/config.yaml`, géré par le rôle Ansible `k3s_server`) : k3s ne
 réconcilie donc plus le Deployment ni le ConfigMap au redémarrage ou lors d'une
-montée de version. CoreDNS est déployé par Flux
-(`flux/infrastructure/controllers/kube/coredns.yml`) avec :
+montée de version. Lors d'un premier déploiement, Ansible applique
+`flux/infrastructure/controllers/kube/coredns.yml` avant le bootstrap Flux,
+car celui-ci doit résoudre `github.com` pour cloner le dépôt ; Flux réconcilie
+ensuite ce même manifeste. CoreDNS est déployé avec :
 
 - 2 réplicas sur des nœuds distincts (`podAntiAffinity` et
   `topologySpreadConstraints` par hostname en `DoNotSchedule`) ;

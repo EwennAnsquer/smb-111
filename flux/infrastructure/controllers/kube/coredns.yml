@@ -1,7 +1,8 @@
 ---
 # CoreDNS géré par Flux depuis que le composant embarqué k3s est désactivé
-# (--disable coredns dans ansible/roles/k3s_server). Deux réplicas sur des
-# nœuds distincts et un PDB minAvailable: 1 suppriment le SPOF DNS.
+# (--disable coredns dans ansible/roles/k3s_server). Ce même manifeste est
+# appliqué par Ansible avant le bootstrap Flux (dépendance DNS). Deux réplicas
+# sur des nœuds distincts et un PDB minAvailable: 1 suppriment le SPOF DNS.
 # Le Corefile et les upstreams k3s sont conservés à l'identique : le pod reste
 # en dnsPolicy: Default et forward vers /etc/resolv.conf, alimenté par
 # resolv-conf: /run/systemd/resolve/resolv.conf côté k3s.

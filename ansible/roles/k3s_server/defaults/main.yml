@@ -2,7 +2,8 @@
 k3s_server_disabled_components:
   - traefik
   # CoreDNS embarqué désactivé : la version HA (2 réplicas, anti-affinité,
-  # PDB) est déployée par Flux dans flux/infrastructure/controllers/kube.
+  # PDB) est appliquée par Ansible avant le bootstrap Flux, puis réconciliée
+  # par Flux depuis flux/infrastructure/controllers/kube.
   - coredns
 k3s_server_etcd_expose_metrics: true
 
