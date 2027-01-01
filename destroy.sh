@@ -12,9 +12,70 @@ export SOPS_AGE_KEY_FILE="${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}"
 # explicite, en plus de la saisie interactive ci-dessous.
 CONFIRM_DESTROY="${CONFIRM_DESTROY:-}"
 ASSUME_YES="${ASSUME_YES:-0}"
+
+usage() {
+  cat <<'EOF'
+Usage : ./destroy.sh [options]
+
+Options :
+  --confirm-destroy <valeur>  Confirmation explicite obligatoire (valeur : smb-111).
+  --assume-yes                Désactive la saisie interactive (taper DESTRUIRE).
+  -h, --help                  Affiche cette aide.
+
+Variables d'environnement équivalentes (rétrocompatibilité) :
+  CONFIRM_DESTROY=smb-111, ASSUME_YES=1
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --confirm-destroy)
+      if [ "$#" -lt 2 ]; then
+        echo "Erreur : --confirm-destroy requiert une valeur (smb-111)." >&2
+        exit 1
+      fi
+      CONFIRM_DESTROY="$2"
+      shift
+      ;;
+    --confirm-destroy=*)
+      CONFIRM_DESTROY="${1#*=}"
+      ;;
+    --assume-yes)
+      ASSUME_YES=1
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      echo "Erreur : option inconnue : $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
+if [ "$#" -gt 0 ]; then
+  echo "Erreur : arguments positionnels non supportés : $*" >&2
+  usage >&2
+  exit 1
+fi
+
+case "$ASSUME_YES" in
+  0 | 1) ;;
+  *)
+    echo "Erreur : ASSUME_YES doit valoir 0 ou 1 (reçu : $ASSUME_YES)."
+    exit 1
+    ;;
+esac
+
 if [ "$CONFIRM_DESTROY" != "smb-111" ]; then
   echo "Erreur : destruction non confirmée."
-  echo "Relancez avec CONFIRM_DESTROY=smb-111 (ASSUME_YES=1 pour le mode non interactif)."
+  echo "Relancez avec --confirm-destroy smb-111 (ou CONFIRM_DESTROY=smb-111), et --assume-yes pour le mode non interactif."
   exit 1
 fi
 
@@ -142,7 +203,7 @@ echo "    continuer (voir docs/sauvegardes-restauration.md)."
 
 if [ "$ASSUME_YES" != "1" ]; then
   if ! read -r -p "Taper DESTRUIRE pour confirmer : " answer; then
-    echo -e "\nConfirmation impossible : utilisez ASSUME_YES=1 pour une exécution non interactive."
+    echo -e "\nConfirmation impossible : utilisez --assume-yes pour une exécution non interactive."
     exit 1
   fi
   if [ "$answer" != "DESTRUIRE" ]; then

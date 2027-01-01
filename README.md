@@ -461,10 +461,10 @@ La destruction volontaire (fresh install, rebuild complet) passe exclusivement p
 
 ```bash
 # Interactif : taper DESTRUIRE après relecture du plan
-CONFIRM_DESTROY=smb-111 ./destroy.sh
+./destroy.sh --confirm-destroy smb-111
 
 # Non interactif (procédure tracée uniquement)
-CONFIRM_DESTROY=smb-111 ASSUME_YES=1 ./destroy.sh
+./destroy.sh --confirm-destroy smb-111 --assume-yes
 ```
 
 #### Image Debian datée
@@ -509,7 +509,7 @@ state Terraform archivé hors dépôt. Pour un rebuild complet volontaire :
 2. détruire les VMs et archiver le state avec la procédure dédiée :
 
    ```bash
-   CONFIRM_DESTROY=smb-111 ./destroy.sh
+   ./destroy.sh --confirm-destroy smb-111
    ```
 
    Le script sauvegarde le state, affiche le plan de destruction et restaure
@@ -562,8 +562,14 @@ Options de `deploy.sh` (`./deploy.sh --help` affiche cette liste) :
 
 Les variables d'environnement historiques restent acceptées comme alias rétrocompatibles pour les scripts existants ; les options CLI ont la priorité.
 
-`destroy.sh` accepte `CONFIRM_DESTROY=smb-111` (obligatoire) et `ASSUME_YES=1`
-(pour le mode non interactif).
+Options de `destroy.sh` (`./destroy.sh --help` affiche cette liste) :
+
+| Option | Variable équivalente | Effet |
+|---|---|---|
+| `--confirm-destroy smb-111` | `CONFIRM_DESTROY=smb-111` | Confirmation explicite obligatoire. |
+| `--assume-yes` | `ASSUME_YES=1` | Désactive la saisie interactive (`DESTRUIRE`). |
+
+Les variables d'environnement `CONFIRM_DESTROY` et `ASSUME_YES` restent acceptées comme alias rétrocompatibles ; les options CLI ont la priorité.
 
 ### Sécurité des nœuds (Ansible)
 
