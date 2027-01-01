@@ -1,6 +1,7 @@
 ---
-# Certificat de repli : le Secret est émis par le Certificate wildcard-azby-fr
-# de flux/infrastructure/configs/cert-manager, dans ce même namespace.
+# Certificat par défaut de Traefik pour tous les Ingress : le Secret est émis
+# par le Certificate wildcard-azby-fr de flux/infrastructure/configs/cert-manager,
+# dans ce même namespace. Aucun certificat n'est demandé par Ingress.
 apiVersion: traefik.io/v1alpha1
 kind: TLSStore
 metadata:

@@ -409,7 +409,7 @@ Les jetons Proxmox et GitHub ont circulé en clair sur disque : les régénérer
 
 ## 🚀 ÉTAPE 5 : Déploiement
 
-Le script `deploy.sh` vérifie que l'arbre Git est propre et synchronisé avec GitHub, déchiffre temporairement les secrets dans des fichiers supprimés à la fin de l'exécution, provisionne les VMs Proxmox via Terraform, vérifie les collections Ansible, attend la disponibilité du SSH, puis déploie K3s et FluxCD via Ansible.
+Le script `deploy.sh` vérifie que l'arbre Git est propre et synchronisé avec GitHub, déchiffre temporairement les secrets dans des fichiers supprimés à la fin de l'exécution, provisionne les VMs Proxmox via Terraform, vérifie les collections Ansible, attend la disponibilité du SSH, puis déploie K3s et FluxCD via Ansible. Enfin, il attend que les kustomizations Flux soient réconciliées et que tous les certificats cert-manager soient `Ready` (émission DNS-01 OVH comprise) avant de rendre la main.
 
 Flux déploie depuis GitHub : si l'arbre Git contient des modifications non poussées, le script s'arrête. Commitez et poussez vos changements, ou relancez avec `--allow-dirty` en sachant que ces changements locaux ne seront **pas** appliqués par Flux.
 
@@ -559,6 +559,7 @@ Options de `deploy.sh` (`./deploy.sh --help` affiche cette liste) :
 | `--allow-destructive-plan` | `ALLOW_DESTRUCTIVE_PLAN=1` | `0` | Autorise un plan Terraform qui supprime des ressources (VMs, disques). |
 | `--serial` | `SERIALIZE=1` | `0` | Sérialise Terraform (`-parallelism=1`) et Ansible (un hôte à la fois). |
 | `--ssh-wait-timeout <sec>` | `SSH_WAIT_TIMEOUT=<sec>` | `300` | Délai d'attente SSH en secondes, par hôte. |
+| `--cert-wait-timeout <sec>` | `CERT_WAIT_TIMEOUT=<sec>` | `1200` | Attente maximale de la réconciliation Flux et de l'émission des certificats en fin de déploiement. |
 
 Les variables d'environnement historiques restent acceptées comme alias rétrocompatibles pour les scripts existants ; les options CLI ont la priorité.
 
@@ -619,17 +620,26 @@ kubectl get clusterissuer
 kubectl get certificate -A
 ```
 
-Le certificat d'un service n'est créé que si son `Ingress` porte l'annotation `cert-manager.io/cluster-issuer` **et** un bloc `spec.tls` avec un `secretName` (voir la section Dépannage).
+Un **unique certificat wildcard** est émis dans `traefik-system` pour couvrir tous les services (`azby.fr`, `*.azby.fr`, `*.smb-111.azby.fr`). Il est déclaré dans `flux/infrastructure/configs/cert-manager/certificate.yml` et servi par défaut par Traefik via le `TLSStore` de `traefik-system`. Les `Ingress` ne demandent plus de certificat individuel à cert-manager : ils activent TLS via l'annotation Traefik et utilisent ce wildcard.
 
-Un certificat wildcard de repli est également émis dans `traefik-system` et servi par défaut par Traefik pour tout nom non couvert par un `Ingress` :
 ```bash
 kubectl get certificate -n traefik-system
 kubectl get secret wildcard-azby-fr-tls -n traefik-system
 ```
-Si ce Secret a déjà existé dans le namespace `default` (ancien emplacement), le supprimer une seule fois : Flux ne nettoie pas les Secrets créés par cert-manager.
+
+`deploy.sh` attend que ce certificat (et tous les autres certificats cert-manager) soit `Ready` avant de terminer. En cas de vérification manuelle :
+
+```bash
+kubectl wait --for=condition=Ready certificate/wildcard-azby-fr \
+  -n traefik-system --timeout=20m
+```
+
+Si un ancien Secret `wildcard-azby-fr-tls` existe dans le namespace `default`, le supprimer une seule fois : Flux ne nettoie pas les Secrets créés par cert-manager.
 ```bash
 kubectl delete secret wildcard-azby-fr-tls -n default --ignore-not-found
 ```
+
+Sur un cluster existant migré depuis les certificats par service, les anciens `Certificate` et Secrets `*-tls` (hors `wildcard-azby-fr-tls` et certificats internes de `cert-manager-system`) peuvent être supprimés une fois le wildcard vérifié.
 
 ### Lancer K9s
 Pour administrer votre cluster avec k9s :
@@ -748,22 +758,17 @@ flux reconcile helmrelease longhorn-release -n longhorn-system --force
 ```
 
 ### Le navigateur affiche `MOZILLA_PKIX_ERROR_SELF_SIGNED_CERT`
-L'`Ingress` n'a pas demandé de certificat à cert-manager, donc Traefik sert son certificat par défaut (auto-signé). Vérifier que l'Ingress contient :
-```yaml
-metadata:
-  annotations:
-    cert-manager.io/cluster-issuer: letsencrypt-prod   # nom exact du ClusterIssuer
-spec:
-  tls:
-    - hosts:
-        - mon-service.smb-111.azby.fr
-      secretName: mon-service-tls
-```
-Lister les Ingress sans TLS :
+Le certificat wildcard n'est pas encore émis : Traefik sert son certificat par défaut auto-signé pendant l'attente DNS-01 OVH (2 à 5 minutes après une installation neuve). Vérifier l'état du certificat wildcard :
 ```bash
-kubectl get ingress -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,TLS:.spec.tls[*].secretName
-```
-Suivre l'émission (DNS-01, compter 1 à 3 minutes) :
-```bash
+kubectl get certificate -n traefik-system
+kubectl describe certificate wildcard-azby-fr -n traefik-system
 kubectl get certificate,certificaterequest,order,challenge -A
 ```
+Attendre qu'il soit `Ready=True` :
+```bash
+kubectl wait --for=condition=Ready certificate/wildcard-azby-fr \
+  -n traefik-system --timeout=20m
+```
+Normalement `deploy.sh` effectue déjà cette attente. Si Firefox conserve une erreur après émission, vider le cache/état TLS du site ou relancer le navigateur.
+
+Si le certificat wildcard est `Ready` mais qu'un nom reste en erreur, vérifier que le `TLSStore` `default` de `traefik-system` référence bien `wildcard-azby-fr-tls` et que l'`Ingress` concerné porte l'annotation `traefik.ingress.kubernetes.io/router.tls: "true"` (sans bloc `spec.tls` ni certificat par service).

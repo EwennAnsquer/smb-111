@@ -9,7 +9,6 @@ metadata:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
     traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-forwardauth-authelia@kubernetescrd
-    cert-manager.io/cluster-issuer: letsencrypt-prod
 spec:
   rules:
     - host: lldap.smb-111.azby.fr
@@ -22,7 +21,3 @@ spec:
                 name: lldap
                 port:
                   number: 17170
-  tls:
-    - hosts:
-        - lldap.smb-111.azby.fr
-      secretName: lldap-tls

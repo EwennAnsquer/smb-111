@@ -22,6 +22,7 @@ fi
 ALLOW_DIRTY="${ALLOW_DIRTY:-0}"
 ALLOW_DESTRUCTIVE_PLAN="${ALLOW_DESTRUCTIVE_PLAN:-0}"
 ASSUME_YES="${ASSUME_YES:-0}"
+CERT_WAIT_TIMEOUT="${CERT_WAIT_TIMEOUT:-1200}"
 FRESH_INSTALL="${FRESH_INSTALL:-0}"
 SERIALIZE="${SERIALIZE:-0}"
 SSH_WAIT_TIMEOUT="${SSH_WAIT_TIMEOUT:-300}"
@@ -41,11 +42,14 @@ Options :
   --serial                    Sérialise Terraform (-parallelism=1) et Ansible
                               (un hôte à la fois) pour limiter les pics réseau.
   --ssh-wait-timeout <sec>    Délai d'attente SSH par hôte (défaut : 300).
+  --cert-wait-timeout <sec>   Attente maximale de la réconciliation Flux et de
+                              l'émission des certificats (défaut : 1200).
   -h, --help                  Affiche cette aide.
 
 Variables d'environnement équivalentes (rétrocompatibilité) :
   FRESH_INSTALL=1, ASSUME_YES=1, ALLOW_DIRTY=1,
-  ALLOW_DESTRUCTIVE_PLAN=1, SERIALIZE=1, SSH_WAIT_TIMEOUT=<sec>
+  ALLOW_DESTRUCTIVE_PLAN=1, SERIALIZE=1, SSH_WAIT_TIMEOUT=<sec>,
+  CERT_WAIT_TIMEOUT=<sec>
 EOF
 }
 
@@ -76,6 +80,17 @@ while [ "$#" -gt 0 ]; do
       ;;
     --ssh-wait-timeout=*)
       SSH_WAIT_TIMEOUT="${1#*=}"
+      ;;
+    --cert-wait-timeout)
+      if [ "$#" -lt 2 ]; then
+        echo "Erreur : --cert-wait-timeout requiert une valeur en secondes." >&2
+        exit 1
+      fi
+      CERT_WAIT_TIMEOUT="$2"
+      shift
+      ;;
+    --cert-wait-timeout=*)
+      CERT_WAIT_TIMEOUT="${1#*=}"
       ;;
     -h | --help)
       usage
@@ -140,6 +155,17 @@ case "$SSH_WAIT_TIMEOUT" in
 esac
 if [ "$SSH_WAIT_TIMEOUT" -le 0 ]; then
   echo "Erreur : --ssh-wait-timeout / SSH_WAIT_TIMEOUT doit être supérieur à 0."
+  exit 1
+fi
+
+case "$CERT_WAIT_TIMEOUT" in
+  '' | *[!0-9]*)
+    echo "Erreur : --cert-wait-timeout / CERT_WAIT_TIMEOUT doit être un nombre de secondes (reçu : $CERT_WAIT_TIMEOUT)."
+    exit 1
+    ;;
+esac
+if [ "$CERT_WAIT_TIMEOUT" -le 0 ]; then
+  echo "Erreur : --cert-wait-timeout / CERT_WAIT_TIMEOUT doit être supérieur à 0."
   exit 1
 fi
 
@@ -317,6 +343,57 @@ if [ -d "$FLUX_PATH/flux-system" ]; then
     echo "Aucun changement à committer."
   fi
 fi
+
+# 7. Attendre la convergence Flux et l'émission des certificats (DNS-01 OVH).
+# Le kubeconfig administrateur est utilisé pour ne jamais dépendre d'un jeton OIDC.
+echo -e "\nAttente de la réconciliation Flux et des certificats (timeout ${CERT_WAIT_TIMEOUT}s)..."
+WAIT_KUBECONFIG="$HOME/.kube/config-k3s"
+if [ ! -f "$WAIT_KUBECONFIG" ]; then
+  echo "Erreur : kubeconfig administrateur introuvable ($WAIT_KUBECONFIG)." >&2
+  exit 1
+fi
+
+WAIT_DEADLINE=$((SECONDS + CERT_WAIT_TIMEOUT))
+KUSTOMIZATIONS=(flux-system infra-controllers infra-configs apps)
+
+while :; do
+  KUSTOMIZATIONS_READY=1
+  for ks in "${KUSTOMIZATIONS[@]}"; do
+    ks_state=$(kubectl --kubeconfig "$WAIT_KUBECONFIG" -n flux-system get kustomization "$ks" \
+      -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    if [ "$ks_state" != "True" ]; then
+      KUSTOMIZATIONS_READY=0
+      break
+    fi
+  done
+  if [ "$KUSTOMIZATIONS_READY" = "1" ]; then
+    break
+  fi
+  if [ "$SECONDS" -ge "$WAIT_DEADLINE" ]; then
+    echo "Erreur : les kustomizations Flux ne sont pas toutes prêtes après ${CERT_WAIT_TIMEOUT}s." >&2
+    kubectl --kubeconfig "$WAIT_KUBECONFIG" -n flux-system get kustomizations >&2 || true
+    exit 1
+  fi
+  sleep 5
+done
+echo "Flux réconcilié."
+
+while :; do
+  CERTS_NOT_READY=$(kubectl --kubeconfig "$WAIT_KUBECONFIG" get certificates -A \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null |
+    awk '$2 != "True" { printf "%s ", $1 }')
+  CERTS_COUNT=$(kubectl --kubeconfig "$WAIT_KUBECONFIG" get certificates -A --no-headers 2>/dev/null | wc -l)
+  if [ "$CERTS_COUNT" -gt 0 ] && [ -z "$CERTS_NOT_READY" ]; then
+    break
+  fi
+  if [ "$SECONDS" -ge "$WAIT_DEADLINE" ]; then
+    echo "Erreur : les certificats ne sont pas tous prêts après ${CERT_WAIT_TIMEOUT}s." >&2
+    kubectl --kubeconfig "$WAIT_KUBECONFIG" get certificates -A >&2 || true
+    exit 1
+  fi
+  sleep 5
+done
+echo "Certificats prêts."
 
 echo -e "\nDéploiement terminé. Suivi de Flux :"
 echo "  export KUBECONFIG=~/.kube/config-k3s"

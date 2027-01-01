@@ -86,14 +86,9 @@ spec:
           traefik.ingress.kubernetes.io/router.entrypoints: websecure
           traefik.ingress.kubernetes.io/router.tls: "true"
           traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-forwardauth-authelia@kubernetescrd
-          cert-manager.io/cluster-issuer: letsencrypt-prod
         hosts:
           - vmui.smb-111.azby.fr
         path: /
-        tls:
-          - hosts:
-              - vmui.smb-111.azby.fr
-            secretName: vmui-tls
 
     # vmalert : évalue les règles d'alerte (celles fournies par le chart + les tiennes)
     vmalert:
@@ -107,14 +102,9 @@ spec:
           traefik.ingress.kubernetes.io/router.entrypoints: websecure
           traefik.ingress.kubernetes.io/router.tls: "true"
           traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-forwardauth-authelia@kubernetescrd
-          cert-manager.io/cluster-issuer: letsencrypt-prod
         hosts:
           - vmalert.smb-111.azby.fr
         path: /
-        tls:
-          - hosts:
-              - vmalert.smb-111.azby.fr
-            secretName: vmalert-tls
 
     # Alertmanager : sa configuration (routes + Discord + email) vient du Secret
     # "alertmanager-config" (fichier alertmanager-secret.enc.yml). Quand configSecret
@@ -162,14 +152,9 @@ spec:
           traefik.ingress.kubernetes.io/router.entrypoints: websecure
           traefik.ingress.kubernetes.io/router.tls: "true"
           traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-forwardauth-authelia@kubernetescrd
-          cert-manager.io/cluster-issuer: letsencrypt-prod
         hosts:
           - alertmanager.smb-111.azby.fr
         path: /
-        tls:
-          - hosts:
-              - alertmanager.smb-111.azby.fr
-            secretName: alertmanager-tls
 
     # kube-state-metrics + node-exporter : activés par défaut.
     # Flux 2.10 n'expose plus gotk_reconcile_condition : KSM collecte l'état
@@ -331,12 +316,7 @@ spec:
           traefik.ingress.kubernetes.io/router.entrypoints: websecure
           traefik.ingress.kubernetes.io/router.tls: "true"
           traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-forwardauth-authelia@kubernetescrd
-          cert-manager.io/cluster-issuer: letsencrypt-prod
         hosts:
           - grafana.smb-111.azby.fr
         path: /
-        tls:
-          - hosts:
-              - grafana.smb-111.azby.fr
-            secretName: grafana-tls
 

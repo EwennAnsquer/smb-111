@@ -1,7 +1,10 @@
 ---
-# Certificat de repli de Traefik : le Secret doit être créé dans traefik-system,
-# car un TLSStore ne peut référencer qu'un Secret de son propre namespace.
-# Ancien Secret à supprimer une fois la bascule faite :
+# Certificat TLS unique pour tous les Ingress *.smb-111.azby.fr (et *.azby.fr).
+# Traefik l'utilise comme certificat par défaut via le TLSStore de traefik-system :
+# aucun certificat par Ingress n'est demandé à cert-manager.
+# Le Secret doit être créé dans traefik-system, car un TLSStore ne peut référencer
+# qu'un Secret de son propre namespace. Ancien Secret à supprimer une fois la
+# bascule faite :
 #   kubectl delete secret wildcard-azby-fr-tls -n default
 apiVersion: cert-manager.io/v1
 kind: Certificate

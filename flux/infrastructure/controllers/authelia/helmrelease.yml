@@ -69,6 +69,8 @@ spec:
 
     # ------------------------------------------------------------------
     # Traefik (k3s) : Ingress standard, comme tes autres apps (ex. longhorn)
+    # TLS : certificat wildcard par défaut de Traefik (TLSStore), pas de
+    # certificat par Ingress.
     # ------------------------------------------------------------------
     ingress:
       enabled: true
@@ -78,10 +80,6 @@ spec:
         # En-têtes communs en premier (ils gagnent sur les doublons), puis la
         # chaîne Authelia qui conserve Cache-Control/Pragma de la page de login.
         traefik.ingress.kubernetes.io/router.middlewares: traefik-system-headers-securite@kubernetescrd,authelia-system-chain-authelia@kubernetescrd
-        cert-manager.io/cluster-issuer: letsencrypt-prod
-      tls:
-        enabled: true
-        secret: authelia-tls    # certificat créé par cert-manager via l'annotation ci-dessus
       traefikCRD:
         enabled: true           # génère les Middlewares Traefik (forwardAuth, chaînes)
         disableIngressRoute: true   # on garde un Ingress standard plutôt qu'une IngressRoute
