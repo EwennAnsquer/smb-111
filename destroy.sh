@@ -171,4 +171,4 @@ fi
 
 echo -e "\nDestruction terminée. State archivé dans $BACKUP_DIR."
 echo "Lancer un déploiement neuf :"
-echo "  FRESH_INSTALL=1 ASSUME_YES=1 ./deploy.sh"
+echo "  ./deploy.sh --fresh-install --assume-yes"

@@ -18,8 +18,9 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-# Options du script
+# Options CLI (les variables d'environnement restent acceptées comme alias)
 ALLOW_DIRTY="${ALLOW_DIRTY:-0}"
+ALLOW_DESTRUCTIVE_PLAN="${ALLOW_DESTRUCTIVE_PLAN:-0}"
 ASSUME_YES="${ASSUME_YES:-0}"
 FRESH_INSTALL="${FRESH_INSTALL:-0}"
 SERIALIZE="${SERIALIZE:-0}"
@@ -27,31 +28,62 @@ SSH_WAIT_TIMEOUT="${SSH_WAIT_TIMEOUT:-300}"
 
 usage() {
   cat <<'EOF'
-Usage : ./deploy.sh [--serial]
+Usage : ./deploy.sh [options]
 
 Options :
-  --serial    Sérialise Terraform (-parallelism=1) et Ansible (un hôte à la fois)
-              pour limiter les pics de connexions réseau pendant la création.
-  -h, --help  Affiche cette aide.
+  --fresh-install             Force un nouveau bootstrap Flux (gotk-* rafraîchis
+                              à l'aplatissement ; confirmation demandée).
+  --assume-yes                Désactive les confirmations interactives.
+  --allow-dirty               Autorise un arbre Git sale (les changements locaux
+                              ne seront pas déployés par Flux).
+  --allow-destructive-plan    Autorise un plan Terraform qui supprime des
+                              ressources (VMs, disques).
+  --serial                    Sérialise Terraform (-parallelism=1) et Ansible
+                              (un hôte à la fois) pour limiter les pics réseau.
+  --ssh-wait-timeout <sec>    Délai d'attente SSH par hôte (défaut : 300).
+  -h, --help                  Affiche cette aide.
 
-Variables d'environnement :
-  SERIALIZE=1                 Équivalent à --serial
-  ALLOW_DIRTY=1               Autorise un arbre Git sale (déconseillé)
-  ALLOW_DESTRUCTIVE_PLAN=1    Autorise un plan Terraform destructif
-  FRESH_INSTALL=1             Force un nouveau bootstrap Flux
-  ASSUME_YES=1                Désactive les confirmations interactives
-  SSH_WAIT_TIMEOUT=<sec>      Timeout d'attente SSH par hôte (défaut 300)
+Variables d'environnement équivalentes (rétrocompatibilité) :
+  FRESH_INSTALL=1, ASSUME_YES=1, ALLOW_DIRTY=1,
+  ALLOW_DESTRUCTIVE_PLAN=1, SERIALIZE=1, SSH_WAIT_TIMEOUT=<sec>
 EOF
 }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --fresh-install)
+      FRESH_INSTALL=1
+      ;;
+    --assume-yes)
+      ASSUME_YES=1
+      ;;
+    --allow-dirty)
+      ALLOW_DIRTY=1
+      ;;
+    --allow-destructive-plan)
+      ALLOW_DESTRUCTIVE_PLAN=1
+      ;;
     --serial)
       SERIALIZE=1
+      ;;
+    --ssh-wait-timeout)
+      if [ "$#" -lt 2 ]; then
+        echo "Erreur : --ssh-wait-timeout requiert une valeur en secondes." >&2
+        exit 1
+      fi
+      SSH_WAIT_TIMEOUT="$2"
+      shift
+      ;;
+    --ssh-wait-timeout=*)
+      SSH_WAIT_TIMEOUT="${1#*=}"
       ;;
     -h | --help)
       usage
       exit 0
+      ;;
+    --)
+      shift
+      break
       ;;
     *)
       echo "Erreur : option inconnue : $1" >&2
@@ -61,30 +93,37 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+if [ "$#" -gt 0 ]; then
+  echo "Erreur : arguments positionnels non supportés : $*" >&2
+  usage >&2
+  exit 1
+fi
 
 # FRESH_CLUSTER est l'ancien nom, conservé comme alias déprécié
 if [ -n "${FRESH_CLUSTER:-}" ]; then
-  echo "Avertissement : FRESH_CLUSTER est déprécié, utilisez FRESH_INSTALL."
+  echo "Avertissement : FRESH_CLUSTER est déprécié, utilisez --fresh-install (ou FRESH_INSTALL=1)."
   if [ "$FRESH_INSTALL" != "1" ]; then
     FRESH_INSTALL="$FRESH_CLUSTER"
   fi
 fi
 
-case "$FRESH_INSTALL" in
-  0 | 1) ;;
-  *)
-    echo "Erreur : FRESH_INSTALL doit valoir 0 ou 1 (reçu : $FRESH_INSTALL)."
-    exit 1
-    ;;
-esac
+validate_bool() {
+  local name="$1"
+  local value="$2"
+  case "$value" in
+    0 | 1) ;;
+    *)
+      echo "Erreur : $name doit valoir 0 ou 1 (reçu : $value)."
+      exit 1
+      ;;
+  esac
+}
 
-case "$SERIALIZE" in
-  0 | 1) ;;
-  *)
-    echo "Erreur : SERIALIZE doit valoir 0 ou 1 (reçu : $SERIALIZE)."
-    exit 1
-    ;;
-esac
+validate_bool ALLOW_DIRTY "$ALLOW_DIRTY"
+validate_bool ALLOW_DESTRUCTIVE_PLAN "$ALLOW_DESTRUCTIVE_PLAN"
+validate_bool ASSUME_YES "$ASSUME_YES"
+validate_bool FRESH_INSTALL "$FRESH_INSTALL"
+validate_bool SERIALIZE "$SERIALIZE"
 
 TERRAFORM_PARALLELISM_ARGS=()
 ANSIBLE_SERIAL_ARGS=()
@@ -95,12 +134,12 @@ fi
 
 case "$SSH_WAIT_TIMEOUT" in
   '' | *[!0-9]*)
-    echo "Erreur : SSH_WAIT_TIMEOUT doit être un nombre de secondes (reçu : $SSH_WAIT_TIMEOUT)."
+    echo "Erreur : --ssh-wait-timeout / SSH_WAIT_TIMEOUT doit être un nombre de secondes (reçu : $SSH_WAIT_TIMEOUT)."
     exit 1
     ;;
 esac
 if [ "$SSH_WAIT_TIMEOUT" -le 0 ]; then
-  echo "Erreur : SSH_WAIT_TIMEOUT doit être supérieur à 0."
+  echo "Erreur : --ssh-wait-timeout / SSH_WAIT_TIMEOUT doit être supérieur à 0."
   exit 1
 fi
 
@@ -118,10 +157,10 @@ if [ -n "$(git -C "$PROJECT_DIR" status --porcelain)" ]; then
   if [ "$ALLOW_DIRTY" != "1" ]; then
     echo "Erreur : l'arbre Git n'est pas propre."
     echo "Flux déploie depuis GitHub : les modifications locales ne seront jamais appliquées."
-    echo "Commitez et poussez vos changements, ou relancez avec ALLOW_DIRTY=1."
+    echo "Commitez et poussez vos changements, ou relancez avec --allow-dirty."
     exit 1
   fi
-  echo "Avertissement : ALLOW_DIRTY=1, les modifications locales ne seront pas déployées par Flux."
+  echo "Avertissement : --allow-dirty activé, les modifications locales ne seront pas déployées par Flux."
 fi
 
 if ! UPSTREAM=$(git -C "$PROJECT_DIR" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null); then
@@ -137,7 +176,7 @@ fi
 if [ "$FRESH_INSTALL" = "1" ]; then
   KUBECONFIG_LOCAL="${KUBECONFIG:-$HOME/.kube/config-k3s}"
 
-  echo -e "\nMode FRESH_INSTALL : préparation d'un nouveau bootstrap Flux."
+  echo -e "\nMode --fresh-install : préparation d'un nouveau bootstrap Flux."
   echo "Ce mode ne détruit ni les VMs, ni les volumes Longhorn, ni les données."
   echo "Il exige un state Terraform sans VM, obtenu via ./destroy.sh (voir README)."
 
@@ -146,14 +185,14 @@ if [ "$FRESH_INSTALL" = "1" ]; then
     if kubectl --kubeconfig "$KUBECONFIG_LOCAL" --request-timeout=5s \
       -n flux-system get deploy source-controller >/dev/null 2>&1; then
       echo "Erreur : Flux est encore actif sur le cluster ($KUBECONFIG_LOCAL)."
-      echo "Détruisez d'abord le cluster avec ./destroy.sh avant d'utiliser FRESH_INSTALL=1."
+      echo "Détruisez d'abord le cluster avec ./destroy.sh avant d'utiliser --fresh-install."
       exit 1
     fi
   fi
 
   if [ "$ASSUME_YES" != "1" ]; then
     if ! read -r -p "Confirmer le nouveau bootstrap Flux (gotk-* rafraîchis à l'aplatissement) ? [oui/N] " answer; then
-      echo -e "\nConfirmation impossible : utilisez ASSUME_YES=1 pour une exécution non interactive."
+      echo -e "\nConfirmation impossible : utilisez --assume-yes pour une exécution non interactive."
       exit 1
     fi
     case "$answer" in
@@ -181,12 +220,12 @@ terraform init -input=false
 if [ "$FRESH_INSTALL" = "1" ] &&
   [ -n "$(terraform state list 2>/dev/null | grep '^proxmox_virtual_environment_vm\.' || true)" ]; then
   echo "Erreur : des VMs sont encore présentes dans le state Terraform." >&2
-  echo "Lancez ./destroy.sh avant FRESH_INSTALL=1 (ne jamais retirer prevent_destroy à la main)." >&2
+  echo "Lancez ./destroy.sh avant --fresh-install (ne jamais retirer prevent_destroy à la main)." >&2
   exit 1
 fi
 
 if [ "$SERIALIZE" = "1" ]; then
-  echo -e "\nMode SERIALIZE : Terraform (-parallelism=1) et Ansible (un hôte à la fois)."
+  echo -e "\nMode --serial : Terraform (-parallelism=1) et Ansible (un hôte à la fois)."
 fi
 
 sops -d secrets.enc.tfvars.json >"$TMP_VARS"
@@ -194,10 +233,10 @@ terraform plan -var-file="$TMP_VARS" -lock-timeout=5m -input=false \
   "${TERRAFORM_PARALLELISM_ARGS[@]}" -out="$TMP_PLAN"
 
 # Un plan qui supprime des ressources (VMs, disques) doit être explicitement autorisé.
-if [ "${ALLOW_DESTRUCTIVE_PLAN:-0}" != "1" ] &&
+if [ "$ALLOW_DESTRUCTIVE_PLAN" != "1" ] &&
   terraform show -json "$TMP_PLAN" | jq -e '[.resource_changes[]? | select(.change.actions | index("delete"))] | length > 0' >/dev/null; then
   echo "Erreur : le plan Terraform supprime des ressources (VMs ou disques inclus)." >&2
-  echo "Après sauvegarde, relancez avec ALLOW_DESTRUCTIVE_PLAN=1 si c'est intentionnel." >&2
+  echo "Après sauvegarde, relancez avec --allow-destructive-plan si c'est intentionnel." >&2
   exit 1
 fi
 

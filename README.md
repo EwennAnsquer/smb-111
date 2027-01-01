@@ -411,7 +411,7 @@ Les jetons Proxmox et GitHub ont circulé en clair sur disque : les régénérer
 
 Le script `deploy.sh` vérifie que l'arbre Git est propre et synchronisé avec GitHub, déchiffre temporairement les secrets dans des fichiers supprimés à la fin de l'exécution, provisionne les VMs Proxmox via Terraform, vérifie les collections Ansible, attend la disponibilité du SSH, puis déploie K3s et FluxCD via Ansible.
 
-Flux déploie depuis GitHub : si l'arbre Git contient des modifications non poussées, le script s'arrête. Commitez et poussez vos changements, ou relancez avec `ALLOW_DIRTY=1` en sachant que ces changements locaux ne seront **pas** appliqués par Flux.
+Flux déploie depuis GitHub : si l'arbre Git contient des modifications non poussées, le script s'arrête. Commitez et poussez vos changements, ou relancez avec `--allow-dirty` en sachant que ces changements locaux ne seront **pas** appliqués par Flux.
 
 `flux/clusters/prod/kustomization.yml` est statique : il liste les manifestes du dossier de synchronisation et remplace le `kustomization.yaml` généré par Flux. Après le bootstrap, `deploy.sh` aplatit les `gotk-*` de `flux-system/` vers la racine puis supprime ce sous-dossier, sans toucher à la kustomization statique. Tout nouveau manifeste ajouté dans `flux/clusters/prod` doit être référencé dans ce fichier, sinon le `prune` de la Kustomization `flux-system` le supprimerait.
 
@@ -447,7 +447,7 @@ stat -c '%a %n' terraform.tfstate terraform.tfstate.backup terraform.tfvars.json
 
 Les applications utilisent `-lock-timeout=5m` pour attendre un verrou concurrent.
 `deploy.sh` refuse un plan qui supprime des ressources, sauf avec
-`ALLOW_DESTRUCTIVE_PLAN=1`.
+`--allow-destructive-plan` (ou l'ancienne variable `ALLOW_DESTRUCTIVE_PLAN=1`).
 
 > ⚠️ Un changement d'image Debian remplace le fichier téléchargé (et, selon l'état, les disques) : le fichier est recréé à partir de la nouvelle URL datée. Le garde-fou de `deploy.sh` bloque par défaut tout plan destructif ; ne le contournez qu'après sauvegarde et validation du rebuild.
 
@@ -516,7 +516,7 @@ state Terraform archivé hors dépôt. Pour un rebuild complet volontaire :
    automatiquement `prevent_destroy`. Si le state est perdu, supprimer les VMs
    avec `qm destroy <id> --purge 1 --destroy-unreferenced-disks 1` sur chaque
    hôte, puis repartir d'un state vide ;
-3. lancer un déploiement neuf (`FRESH_INSTALL=1 ASSUME_YES=1 ./deploy.sh`) :
+3. lancer un déploiement neuf (`./deploy.sh --fresh-install --assume-yes`) :
    `deploy.sh` refuse ce mode tant qu'une VM reste dans le state Terraform.
 
 Ne jamais retirer `prevent_destroy` à la main : la destruction volontaire est
@@ -530,18 +530,18 @@ chmod +x deploy.sh
 
 ### Installation neuve du cluster (fresh install)
 
-`FRESH_INSTALL=1` prépare un nouveau bootstrap Flux : Ansible réinstalle Flux, le bootstrap régénère `flux-system/gotk-*`, puis l'aplatissement remplace les copies racine par la version générée. Les `gotk-*` existants sont conservés pendant le bootstrap pour que la kustomization statique de `flux/clusters/prod` reste constructible. Une confirmation interactive est demandée ; `ASSUME_YES=1` la désactive (usage non interactif uniquement).
+`--fresh-install` prépare un nouveau bootstrap Flux : Ansible réinstalle Flux, le bootstrap régénère `flux-system/gotk-*`, puis l'aplatissement remplace les copies racine par la version générée. Les `gotk-*` existants sont conservés pendant le bootstrap pour que la kustomization statique de `flux/clusters/prod` reste constructible. Une confirmation interactive est demandée ; `--assume-yes` la désactive (usage non interactif uniquement).
 
 Ce mode **ne détruit pas le cluster** : il ne supprime ni les VMs, ni les volumes Longhorn, ni les données. Pour repartir réellement de zéro, sauvegardez le state local hors dépôt, détruisez les VMs et archivez l'ancien state avec `./destroy.sh` (voir « Protection contre la destruction » et « Topologie déployée et rebuild »), puis lancez le déploiement neuf :
 
 ```bash
 # Après destruction des VMs et archivage de terraform.tfstate par destroy.sh
-FRESH_INSTALL=1 ASSUME_YES=1 ./deploy.sh
+./deploy.sh --fresh-install --assume-yes
 ```
 
 > ⚠️ **Attention** : `destroy.sh` supprime les VMs et donc les volumes Longhorn et les données qu'ils contiennent (Loki, Grafana, base SQLite d'Authelia…). À n'utiliser que si vous acceptez de tout perdre. Le script sauvegarde le state et restaure automatiquement `prevent_destroy` ; ne jamais éditer `main.tf` à la main.
 
-Le script vérifie aussi que Flux n'est plus actif sur le cluster avant un bootstrap neuf ; sinon il s'arrête pour éviter d'écraser une installation en cours. `FRESH_CLUSTER=1` reste accepté comme alias déprécié de `FRESH_INSTALL`.
+Le script vérifie aussi que Flux n'est plus actif sur le cluster avant un bootstrap neuf ; sinon il s'arrête pour éviter d'écraser une installation en cours. L'ancienne variable `FRESH_CLUSTER=1` reste acceptée comme alias déprécié de `--fresh-install` / `FRESH_INSTALL=1`.
 
 Pour limiter les pics de connexions réseau pendant la création (Livebox), l'option `--serial` (ou `SERIALIZE=1`) sérialise Terraform et Ansible :
 
@@ -549,16 +549,18 @@ Pour limiter les pics de connexions réseau pendant la création (Livebox), l'op
 ./deploy.sh --serial
 ```
 
-Paramètres utiles :
+Options de `deploy.sh` (`./deploy.sh --help` affiche cette liste) :
 
-| Variable | Défaut | Effet |
-|---|---|---|
-| `SERIALIZE` | `0` | Équivalent à `--serial` : sérialise Terraform (`-parallelism=1`) et Ansible (un hôte à la fois). |
-| `FRESH_INSTALL` | `0` | Force un nouveau bootstrap Flux ; les `gotk-*` sont rafraîchis à l'aplatissement (confirmation demandée). |
-| `ALLOW_DIRTY` | `0` | Autorise un arbre Git sale ; les changements locaux ne seront pas déployés par Flux. |
-| `ALLOW_DESTRUCTIVE_PLAN` | `0` | Autorise un plan Terraform qui supprime des ressources (VMs, disques). |
-| `ASSUME_YES` | `0` | Désactive la confirmation du mode fresh. |
-| `SSH_WAIT_TIMEOUT` | `300` | Délai d'attente SSH en secondes, par hôte. |
+| Option | Variable équivalente | Défaut | Effet |
+|---|---|---|---|
+| `--fresh-install` | `FRESH_INSTALL=1` | `0` | Force un nouveau bootstrap Flux ; les `gotk-*` sont rafraîchis à l'aplatissement (confirmation demandée). |
+| `--assume-yes` | `ASSUME_YES=1` | `0` | Désactive la confirmation du mode fresh. |
+| `--allow-dirty` | `ALLOW_DIRTY=1` | `0` | Autorise un arbre Git sale ; les changements locaux ne seront pas déployés par Flux. |
+| `--allow-destructive-plan` | `ALLOW_DESTRUCTIVE_PLAN=1` | `0` | Autorise un plan Terraform qui supprime des ressources (VMs, disques). |
+| `--serial` | `SERIALIZE=1` | `0` | Sérialise Terraform (`-parallelism=1`) et Ansible (un hôte à la fois). |
+| `--ssh-wait-timeout <sec>` | `SSH_WAIT_TIMEOUT=<sec>` | `300` | Délai d'attente SSH en secondes, par hôte. |
+
+Les variables d'environnement historiques restent acceptées comme alias rétrocompatibles pour les scripts existants ; les options CLI ont la priorité.
 
 `destroy.sh` accepte `CONFIRM_DESTROY=smb-111` (obligatoire) et `ASSUME_YES=1`
 (pour le mode non interactif).
